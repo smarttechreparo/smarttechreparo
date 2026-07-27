@@ -1,6 +1,63 @@
 // ============ CONFIGURAÇÃO WEB (VERCEL & RAILWAY) ==========
 const API_URL = 'https://smarttechreparo-backend-production.up.railway.app/api';
 
+// ============ AUTENTICAÇÃO WEB ============
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async (resource, options = {}) => {
+    const url = typeof resource === 'string' ? resource : resource?.url || '';
+    const isApiRequest = url.startsWith(API_URL);
+    const response = await nativeFetch(resource, isApiRequest ? { ...options, credentials: 'include' } : options);
+    if (isApiRequest && response.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/me')) {
+        showLoginScreen('Sua sessão expirou. Entre novamente.');
+    }
+    return response;
+};
+
+let systemStarted = false;
+
+function showLoginScreen(message = '') {
+    document.getElementById('system-app')?.setAttribute('hidden', '');
+    document.getElementById('login-screen')?.removeAttribute('hidden');
+    const error = document.getElementById('login-error');
+    if (error) error.textContent = message;
+    setTimeout(() => document.getElementById('login-email')?.focus(), 50);
+}
+
+function showSystem(user) {
+    document.getElementById('login-screen')?.setAttribute('hidden', '');
+    document.getElementById('system-app')?.removeAttribute('hidden');
+    const name = document.getElementById('current-user-name');
+    if (name) name.textContent = user?.name || user?.email || 'Usuário';
+}
+
+async function checkSession() {
+    try {
+        const response = await nativeFetch(`${API_URL}/auth/me`, { credentials: 'include' });
+        if (!response.ok) return null;
+        const result = await response.json();
+        return result.user || null;
+    } catch {
+        return null;
+    }
+}
+
+async function login(email, password) {
+    const response = await nativeFetch(`${API_URL}/auth/login`, {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Não foi possível entrar.');
+    return result.user;
+}
+
+async function logout() {
+    try { await nativeFetch(`${API_URL}/auth/logout`, { method: 'POST', credentials: 'include' }); } catch {}
+    window.location.reload();
+}
+
+
 if (window.api && !window.electronAPI) {
     window.electronAPI = {
         getClients: window.api.clients.getAll,
@@ -1473,32 +1530,50 @@ async function getCachedData(key, fetchFunction) {
 }
 
 // ============ INICIALIZAÇÃO ==========
-document.addEventListener('DOMContentLoaded', async () => {
+async function initializeSystem() {
+    if (systemStarted) return;
+    systemStarted = true;
     try {
         console.log('🚀 Iniciando Smart Tech Reparo...');
-        
-        formatarCNPJ();
-        formatarTelefone();
-        formatarCEP();
-        buscarCNPJ();
-        
+        formatarCNPJ(); formatarTelefone(); formatarCEP(); buscarCNPJ();
         await loadSettings();
-        updateClock();
-        setInterval(updateClock, 1000);
-        updateSystemStatus();
-        showTab('dashboard');
-        setupEventListeners();
-        setupKeyboardShortcuts();
-        setupAutoBackup();
-        await loadDashboard();
-        await checkPendingPayments();
+        updateClock(); setInterval(updateClock, 1000);
+        updateSystemStatus(); showTab('dashboard');
+        setupEventListeners(); setupKeyboardShortcuts(); setupAutoBackup();
+        await loadDashboard(); await checkPendingPayments();
         showNotification('Sistema conectado e pronto!', 'success');
-        
         console.log('✅ Sistema inicializado com sucesso!');
     } catch (error) {
+        systemStarted = false;
         console.error('Erro na inicialização:', error);
         showNotification('Erro ao iniciar o sistema', 'error');
     }
+}
+
+document.addEventListener('DOMContentLoaded', async () => {
+    const form = document.getElementById('login-form');
+    const passwordInput = document.getElementById('login-password');
+    document.getElementById('toggle-login-password')?.addEventListener('click', (event) => {
+        const visible = passwordInput.type === 'text';
+        passwordInput.type = visible ? 'password' : 'text';
+        event.currentTarget.innerHTML = `<i class="fas fa-eye${visible ? '' : '-slash'}"></i>`;
+    });
+    document.getElementById('logout-button')?.addEventListener('click', logout);
+    form?.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const button = document.getElementById('login-submit');
+        const error = document.getElementById('login-error');
+        error.textContent = '';
+        button.disabled = true; button.querySelector('span').textContent = 'Entrando...';
+        try {
+            const user = await login(document.getElementById('login-email').value, passwordInput.value);
+            showSystem(user); await initializeSystem(); form.reset();
+        } catch (loginError) { error.textContent = loginError.message; }
+        finally { button.disabled = false; button.querySelector('span').textContent = 'Entrar'; }
+    });
+    const user = await checkSession();
+    if (user) { showSystem(user); await initializeSystem(); }
+    else showLoginScreen();
 });
 
 function setupKeyboardShortcuts() {

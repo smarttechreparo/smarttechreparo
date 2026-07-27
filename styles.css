@@ -2050,3 +2050,29 @@ body {
     color: #111827 !important;
     text-decoration: underline !important;
 }
+
+/* ========== AUTENTICAÇÃO ========== */
+.login-screen { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: linear-gradient(135deg,#0f2468 0%,#253a9b 55%,#1376d1 100%); }
+.login-screen[hidden], .app-authenticated[hidden] { display: none !important; }
+.login-card { width: min(100%,420px); background:#fff; border-radius:22px; padding:34px; box-shadow:0 24px 70px rgba(3,18,62,.32); }
+.login-brand { display:flex; gap:16px; align-items:center; margin-bottom:30px; }
+.login-brand > i { width:58px; height:58px; display:grid; place-items:center; border-radius:16px; background:#e9f4ff; color:#1976d2; font-size:27px; }
+.login-brand h1 { margin:0; font-size:25px; color:#111827; }
+.login-brand p { margin:5px 0 0; color:#64748b; }
+.login-form { display:grid; gap:18px; }
+.login-form .form-group { min-width:0; margin:0; }
+.login-form label { display:block; margin-bottom:7px; color:#334155; font-weight:700; }
+.login-input { display:flex; align-items:center; border:1px solid #cbd5e1; border-radius:12px; background:#fff; transition:.2s; }
+.login-input:focus-within { border-color:#1976d2; box-shadow:0 0 0 3px rgba(25,118,210,.13); }
+.login-input > i { margin-left:14px; color:#64748b; }
+.login-input input { flex:1; min-width:0; border:0 !important; outline:0; box-shadow:none !important; padding:14px 12px; background:transparent; }
+.login-input button { border:0; background:transparent; padding:12px 14px; color:#64748b; cursor:pointer; }
+.login-error { min-height:20px; color:#c62828; font-size:14px; font-weight:600; }
+.login-submit { width:100%; border:0; border-radius:12px; padding:14px; display:flex; justify-content:center; gap:9px; background:#1976d2; color:#fff; font-weight:800; font-size:16px; cursor:pointer; }
+.login-submit:hover { background:#125fae; }
+.login-submit:disabled { opacity:.65; cursor:wait; }
+.login-security { margin:22px 0 0; text-align:center; color:#64748b; font-size:13px; }
+.header-user { display:flex; align-items:center; gap:10px; color:#fff; font-size:13px; }
+.header-user button { border:1px solid rgba(255,255,255,.35); background:rgba(255,255,255,.12); color:#fff; border-radius:8px; padding:7px 10px; cursor:pointer; }
+@media (max-width:900px) { .header-user #current-user-name { display:none; } .header-user button { font-size:0; } .header-user button i { font-size:15px; } }
+@media (max-width:480px) { .login-screen { padding:14px; } .login-card { padding:25px 20px; border-radius:18px; } .login-brand h1 { font-size:21px; } }

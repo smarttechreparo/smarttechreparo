@@ -5,14 +5,28 @@
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>Smart Tech Reparo</title>
-<link href="styles.css?v=20260716-2" rel="stylesheet"/>
+<link href="styles.css?v=20260722-auth1" rel="stylesheet"/>
 <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet"/>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
-<div class="container">
+
+<section class="login-screen" id="login-screen" aria-label="Acesso ao sistema">
+  <div class="login-card">
+    <div class="login-brand"><i class="fas fa-tools"></i><div><h1>Smart Tech Reparo</h1><p>Gestão da assistência técnica</p></div></div>
+    <form id="login-form" class="login-form">
+      <div class="form-group"><label for="login-email">E-mail</label><div class="login-input"><i class="fas fa-envelope"></i><input id="login-email" type="email" autocomplete="username" required placeholder="seu@email.com"></div></div>
+      <div class="form-group"><label for="login-password">Senha</label><div class="login-input"><i class="fas fa-lock"></i><input id="login-password" type="password" autocomplete="current-password" required placeholder="Digite sua senha"><button id="toggle-login-password" type="button" aria-label="Mostrar senha"><i class="fas fa-eye"></i></button></div></div>
+      <div id="login-error" class="login-error" role="alert"></div>
+      <button id="login-submit" class="login-submit" type="submit"><i class="fas fa-sign-in-alt"></i><span>Entrar</span></button>
+    </form>
+    <p class="login-security"><i class="fas fa-shield-alt"></i> Acesso protegido e restrito à equipe</p>
+  </div>
+</section>
+
+<div class="container app-authenticated" id="system-app" hidden>
 <!-- Cabeçalho -->
 <header class="header">
 <div class="logo"><button aria-controls="sidebar" aria-expanded="false" aria-label="Abrir menu" class="mobile-menu-toggle" id="mobile-menu-toggle" type="button"><i class="fas fa-bars"></i></button>
@@ -24,6 +38,7 @@
 <div><i class="fab fa-whatsapp"></i> <a class="inline-style-6a5e8cb9" href="https://wa.me/5516997166263" target="_blank">(16) 99716-6263</a></div>
 <div><i class="fas fa-building"></i> CNPJ: 65.949.103/0001-48</div>
 </div>
+<div class="header-user" id="header-user"><span id="current-user-name">Usuário</span><button id="logout-button" type="button" title="Sair"><i class="fas fa-sign-out-alt"></i> Sair</button></div>
 <div class="time-display">
 <div id="current-time">00:00:00</div>
 <div id="current-date">--/--/----</div>
