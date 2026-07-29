@@ -8048,3 +8048,404 @@ console.log('💳 Cartão de crédito = PAGO | 📄 Boleto = PENDENTE');
 
     console.log('✅ Patch V17 carregado: ao excluir venda, devolve peças ao estoque e remove lançamento do caixa quando possível.');
 })();
+
+// ============ PATCH V18 - CATEGORIA DA PEÇA + FINANCEIRO MENSAL CONSOLIDADO ============
+(function smartTechRendererV18CategoryAndFinancePatch() {
+    const api = window.electronAPI || {};
+    const ST = window.SmartTechUtils || {};
+
+    const money = ST.money || function(value) {
+        if (value === null || value === undefined || value === '') return 0;
+        if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+        const normalized = String(value)
+            .replace(/R\$/g, '')
+            .replace(/\s/g, '')
+            .replace(/\./g, '')
+            .replace(',', '.');
+        const n = Number(normalized);
+        return Number.isFinite(n) ? n : 0;
+    };
+
+    const brl = ST.brl || function(value) {
+        return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(money(value));
+    };
+
+    function clearCache(keys) {
+        try {
+            if (window.dataCache?.delete) keys.forEach(k => window.dataCache.delete(k));
+            if (typeof dataCache !== 'undefined' && dataCache?.delete) keys.forEach(k => dataCache.delete(k));
+        } catch {}
+    }
+
+    function asArray(data) {
+        if (Array.isArray(data)) return data;
+        if (Array.isArray(data?.data)) return data.data;
+        return [];
+    }
+
+    async function safeArray(fetcher) {
+        try {
+            if (!fetcher) return [];
+            return asArray(await fetcher());
+        } catch (error) {
+            console.warn('V18: falha ao buscar dados:', error.message);
+            return [];
+        }
+    }
+
+    function getDateValue(row = {}) {
+        return row.date ||
+            row.created_at ||
+            row.updated_at ||
+            row.entryDate ||
+            row.entry_date ||
+            row.issueDate ||
+            row.issue_date ||
+            row.sale_date ||
+            row.dueDate ||
+            row.due_date ||
+            new Date().toISOString();
+    }
+
+    function sameMonth(row, month, year) {
+        const date = new Date(getDateValue(row));
+        return !Number.isNaN(date.getTime()) && date.getMonth() === month && date.getFullYear() === year;
+    }
+
+    function saleTotal(sale = {}) {
+        return money(sale.total_amount ?? sale.total ?? sale.valor_total ?? sale.amount);
+    }
+
+    function expenseAmount(expense = {}) {
+        return money(expense.amount ?? expense.value ?? expense.valor ?? expense.total ?? expense.total_amount);
+    }
+
+    function purchaseTotal(purchase = {}) {
+        return money(purchase.total_amount ?? purchase.total ?? purchase.productsTotal ?? purchase.products_total ?? purchase.amount);
+    }
+
+    function expenseKey(e = {}) {
+        const ref = e.reference_id || e.referenceId || '';
+        const desc = String(e.description || e.descricao || '').toLowerCase().trim();
+        return `${ref}|${desc}`;
+    }
+
+    function purchaseToExpense(purchase = {}) {
+        const id = purchase.id || purchase.purchase_id || '';
+        const invoice = purchase.invoiceNumber || purchase.invoice_number || purchase.nfe_number || purchase.number || 'sem número';
+        const statusRaw = String(purchase.payment_status || purchase.paymentStatus || purchase.status || '').toLowerCase();
+        const paid = ['pago', 'paid', 'conferida', 'finalizada', 'concluida', 'quitado'].includes(statusRaw);
+        return {
+            id: `purchase-expense-${id || invoice}`,
+            date: getDateValue(purchase),
+            category: 'pecas',
+            description: `Compra de peças NF-e ${invoice}`,
+            amount: purchaseTotal(purchase),
+            payment_method: purchase.payment_method || purchase.paymentMethod || 'dinheiro',
+            paymentMethod: purchase.paymentMethod || purchase.payment_method || 'dinheiro',
+            dueDate: purchase.dueDate || purchase.due_date || purchase.arrivalDate || purchase.arrival_date || getDateValue(purchase),
+            due_date: purchase.due_date || purchase.dueDate || purchase.arrival_date || purchase.arrivalDate || getDateValue(purchase),
+            status: paid ? 'pago' : 'pendente',
+            notes: purchase.notes || 'Lançamento gerado automaticamente a partir da compra/NF-e.',
+            reference_type: 'purchase',
+            referenceType: 'purchase',
+            reference_id: id || null,
+            referenceId: id || null,
+            readonly_purchase_expense: true
+        };
+    }
+
+    function combineExpensesWithPurchases(expenses = [], purchases = []) {
+        const combined = expenses.map(e => ({
+            ...e,
+            date: getDateValue(e),
+            amount: expenseAmount(e),
+            dueDate: e.dueDate || e.due_date || getDateValue(e),
+            status: e.status || 'pendente'
+        }));
+
+        const existingKeys = new Set(combined.map(expenseKey));
+        const existingPurchaseRefs = new Set(combined
+            .filter(e => String(e.reference_type || e.referenceType || '').toLowerCase() === 'purchase')
+            .map(e => String(e.reference_id || e.referenceId || ''))
+            .filter(Boolean));
+
+        purchases.forEach(purchase => {
+            const converted = purchaseToExpense(purchase);
+            if (converted.amount <= 0) return;
+            const ref = String(converted.reference_id || '');
+            const key = expenseKey(converted);
+            if ((ref && existingPurchaseRefs.has(ref)) || existingKeys.has(key)) return;
+            combined.push(converted);
+        });
+
+        return combined;
+    }
+
+    function calculateCostOfGoodsSold(sales = [], parts = []) {
+        return sales.reduce((totalCost, sale) => {
+            const items = Array.isArray(sale.items)
+                ? sale.items
+                : (typeof sale.items === 'string' ? (() => { try { return JSON.parse(sale.items); } catch { return []; } })() : []);
+
+            return totalCost + items.reduce((sum, item) => {
+                const name = String(item.name || item.partName || item.description || '').toLowerCase();
+                const type = String(item.item_type || item.type || '').toLowerCase();
+                if (type === 'labor' || name.includes('mão de obra') || name.includes('mao de obra')) return sum;
+
+                const partId = item.part_id || item.partId || item.product_id || item.productId;
+                const part = parts.find(p => String(p.id) === String(partId)) || {};
+                const qty = Number(item.quantity ?? item.qty ?? 1) || 1;
+                const unitCost = money(item.cost_price ?? item.costPrice ?? item.cost ?? part.cost_price ?? part.costPrice ?? part.cost ?? 0);
+                return sum + qty * unitCost;
+            }, 0);
+        }, 0);
+    }
+
+    // Corrige o formulário de peça: agora envia category, description, NCM e CFOP junto com os demais campos.
+    window.savePart = async function savePartV18(event) {
+        if (event?.preventDefault) event.preventDefault();
+
+        const id = document.getElementById('part-id')?.value || null;
+        const data = {
+            id,
+            name: document.getElementById('part-name')?.value?.trim() || '',
+            code: document.getElementById('part-code')?.value?.trim() || '',
+            category: document.getElementById('part-category')?.value?.trim() || '',
+            supplier_id: document.getElementById('part-supplier')?.value || null,
+            quantity: Number(document.getElementById('part-quantity')?.value) || 0,
+            min_stock: Number(document.getElementById('part-min-quantity')?.value) || 0,
+            cost_price: money(document.getElementById('part-cost')?.value),
+            sale_price: money(document.getElementById('part-price')?.value),
+            description: document.getElementById('part-description')?.value?.trim() || '',
+            ncm: document.getElementById('part-ncm')?.value?.trim() || '',
+            cfop: document.getElementById('part-cfop')?.value?.trim() || '5405'
+        };
+
+        if (!data.name) {
+            showNotification('Nome da peça é obrigatório', 'error');
+            return;
+        }
+
+        try {
+            const result = await window.electronAPI.savePart(data);
+
+            if (result?.success === false) {
+                showNotification(result.error || 'Erro ao salvar peça', 'error');
+                return;
+            }
+
+            showNotification(id ? 'Peça atualizada com sucesso!' : 'Peça cadastrada com sucesso!', 'success');
+            hidePartForm?.();
+            document.getElementById('part-form')?.reset();
+            const idField = document.getElementById('part-id');
+            if (idField) idField.value = '';
+
+            clearCache(['parts', 'stock', 'stats']);
+            await loadParts?.();
+            await loadDashboard?.();
+            await loadStock?.();
+        } catch (error) {
+            console.error('Erro ao salvar peça:', error);
+            showNotification(error.message || 'Erro ao salvar peça', 'error');
+        }
+    };
+    try { savePart = window.savePart; } catch {}
+
+    // Reforça o savePart da API para mandar categoria nos dois padrões mais comuns.
+    if (api.savePart) {
+        const originalSavePart = api.savePart.bind(api);
+        api.savePart = async function savePartApiV18(part = {}) {
+            const body = {
+                ...part,
+                category: part.category || part.categoria || '',
+                categoria: part.categoria || part.category || '',
+                min_stock: Number(part.min_stock ?? part.minStock ?? part.minQuantity ?? 0) || 0,
+                cost_price: money(part.cost_price ?? part.costPrice ?? part.cost),
+                sale_price: money(part.sale_price ?? part.salePrice ?? part.price),
+                supplier_id: part.supplier_id || part.supplierId || null
+            };
+            return originalSavePart(body);
+        };
+    }
+
+    // Ao salvar compra, tenta criar/atualizar também a despesa. Mesmo se a rota de despesas falhar,
+    // o financeiro abaixo mostra a compra como despesa calculada.
+    if (api.savePurchase) {
+        const originalSavePurchase = api.savePurchase.bind(api);
+        const originalSaveExpense = api.saveExpense?.bind(api);
+        const originalGetExpenses = api.getExpenses?.bind(api);
+
+        api.savePurchase = async function savePurchaseV18(purchase = {}) {
+            const statusField = document.getElementById('purchase-payment-status');
+            const paymentStatus = String(statusField?.value || purchase.payment_status || purchase.paymentStatus || purchase.status || 'pendente').toLowerCase();
+            const body = {
+                ...purchase,
+                payment_status: paymentStatus === 'pago' ? 'pago' : 'pendente',
+                paymentStatus: paymentStatus === 'pago' ? 'pago' : 'pendente',
+                status: paymentStatus === 'pago' ? 'conferida' : 'pendente'
+            };
+
+            const result = await originalSavePurchase(body);
+
+            if (result?.success !== false && originalSaveExpense) {
+                const savedPurchase = result?.data || result || body;
+                const expense = purchaseToExpense({ ...body, id: savedPurchase.id || body.id });
+
+                try {
+                    const expenses = await safeArray(originalGetExpenses);
+                    const existing = expenses.find(e =>
+                        String(e.reference_id || e.referenceId || '') === String(expense.reference_id || '') ||
+                        String(e.description || '').toLowerCase().trim() === String(expense.description || '').toLowerCase().trim()
+                    );
+                    await originalSaveExpense({ ...expense, id: existing?.id || null });
+                } catch (error) {
+                    console.warn('V18: compra salva, mas despesa automática não foi gravada:', error.message);
+                }
+            }
+
+            clearCache(['purchases', 'expenses', 'parts', 'stats']);
+            return result;
+        };
+    }
+
+    window.loadFinancialData = async function loadFinancialDataV18() {
+        try {
+            const [expensesRaw, purchases, sales, parts] = await Promise.all([
+                safeArray(api.getExpenses?.bind(api)),
+                safeArray(api.getPurchases?.bind(api)),
+                safeArray(api.getSales?.bind(api)),
+                safeArray(api.getParts?.bind(api))
+            ]);
+
+            const now = new Date();
+            const month = now.getMonth();
+            const year = now.getFullYear();
+
+            const allExpenses = combineExpensesWithPurchases(expensesRaw, purchases);
+            const monthExpenses = allExpenses.filter(e => sameMonth(e, month, year));
+            const monthSales = sales.filter(s => sameMonth(s, month, year));
+
+            const totalExpenses = monthExpenses.reduce((sum, e) => sum + expenseAmount(e), 0);
+            const totalSales = monthSales.reduce((sum, s) => sum + saleTotal(s), 0);
+            const costOfGoodsSold = calculateCostOfGoodsSold(monthSales, parts);
+            const profit = totalSales - costOfGoodsSold - totalExpenses;
+            const margin = totalSales > 0 ? (profit / totalSales) * 100 : 0;
+
+            const setText = (id, value) => {
+                const el = document.getElementById(id);
+                if (el) el.textContent = value;
+            };
+
+            setText('monthly-expenses', brl(totalExpenses));
+            setText('monthly-sales', brl(totalSales));
+            setText('monthly-profit', brl(profit));
+            setText('monthly-margin', `${margin.toFixed(1)}%`);
+
+            await window.loadExpensesTable?.();
+        } catch (error) {
+            console.error('Erro ao carregar dados financeiros V18:', error);
+            showNotification?.('Erro ao carregar financeiro', 'error');
+        }
+    };
+    try { loadFinancialData = window.loadFinancialData; } catch {}
+
+    window.loadExpensesTable = async function loadExpensesTableV18(search = '') {
+        try {
+            const [expensesRaw, purchases] = await Promise.all([
+                safeArray(api.getExpenses?.bind(api)),
+                safeArray(api.getPurchases?.bind(api))
+            ]);
+
+            const tbody = document.getElementById('expenses-table-body');
+            if (!tbody) return;
+
+            let filtered = combineExpensesWithPurchases(expensesRaw, purchases);
+
+            if (search) {
+                const term = String(search).toLowerCase();
+                filtered = filtered.filter(e =>
+                    String(e.description || '').toLowerCase().includes(term) ||
+                    String(e.category || '').toLowerCase().includes(term) ||
+                    String(e.status || '').toLowerCase().includes(term)
+                );
+            }
+
+            if (!filtered.length) {
+                tbody.innerHTML = '<tr><td colspan="7" class="no-data">Nenhuma despesa registrada</td></tr>';
+                return;
+            }
+
+            const categoryNames = {
+                pecas: 'Peças / NF-e',
+                estoque: 'Estoque',
+                aluguel: 'Aluguel',
+                energia: 'Energia Elétrica',
+                agua: 'Água',
+                internet: 'Internet/Telefone',
+                salarios: 'Salários',
+                impostos: 'Impostos',
+                material_escritorio: 'Material de Escritório',
+                marketing: 'Marketing',
+                manutencao: 'Manutenção',
+                outros: 'Outros',
+                geral: 'Geral'
+            };
+
+            function statusBadge(status) {
+                const s = String(status || 'pendente').toLowerCase();
+                if (['pago', 'paid', 'quitado'].includes(s)) return '<span class="badge badge-success">Pago</span>';
+                if (s === 'atrasado') return '<span class="badge badge-danger">Atrasado</span>';
+                return '<span class="badge badge-warning">Pendente</span>';
+            }
+
+            function fmtDate(value) {
+                const date = new Date(value);
+                return Number.isNaN(date.getTime()) ? '-' : date.toLocaleDateString('pt-BR');
+            }
+
+            tbody.innerHTML = filtered
+                .sort((a, b) => new Date(getDateValue(b)) - new Date(getDateValue(a)))
+                .map(e => {
+                    const readOnly = !!e.readonly_purchase_expense;
+                    return `
+                        <tr>
+                            <td>${fmtDate(getDateValue(e))}</td>
+                            <td>${categoryNames[e.category] || e.category || '-'}</td>
+                            <td>${ST.escape ? ST.escape(e.description || '-') : String(e.description || '-')}</td>
+                            <td class="text-center fw-bold">${brl(expenseAmount(e))}</td>
+                            <td>${fmtDate(e.dueDate || e.due_date || getDateValue(e))}</td>
+                            <td class="text-center">${statusBadge(e.status)}</td>
+                            <td class="actions">
+                                ${readOnly
+                                    ? '<span class="badge badge-info" title="Gerado a partir da compra/NF-e">NF-e</span>'
+                                    : `<button class="btn-edit" onclick="editExpense('${e.id}')"><i class="fas fa-edit"></i></button>
+                                       <button class="btn-delete" onclick="deleteExpense('${e.id}')"><i class="fas fa-trash"></i></button>`
+                                }
+                            </td>
+                        </tr>
+                    `;
+                }).join('');
+
+            if (typeof applyResponsiveTableLabels === 'function') applyResponsiveTableLabels();
+        } catch (error) {
+            console.error('Erro ao carregar despesas V18:', error);
+        }
+    };
+    try { loadExpensesTable = window.loadExpensesTable; } catch {}
+
+    // Garante que ao abrir a aba financeira os dados sejam recalculados.
+    if (typeof window.showTab === 'function') {
+        const oldShowTab = window.showTab;
+        window.showTab = function showTabV18(tabId) {
+            const ret = oldShowTab.apply(this, arguments);
+            if (tabId === 'financial') {
+                setTimeout(() => window.loadFinancialData?.(), 250);
+            }
+            return ret;
+        };
+        try { showTab = window.showTab; } catch {}
+    }
+
+    console.log('✅ Patch V18 carregado: categoria da peça, NF-e como despesa e total de vendas do mês corrigidos.');
+})();
