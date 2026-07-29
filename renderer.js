@@ -4192,127 +4192,87 @@ function showDeleteConfirmationModal(saleId) {
 
 async function loadServices(search = '') {
     try {
-        const services = await window.electronAPI.getServices();
-        const clients = await window.electronAPI.getClients();
+        const [services, clients] = await Promise.all([
+            window.electronAPI.getServices(),
+            window.electronAPI.getClients()
+        ]);
 
         const tbody = document.getElementById('services-table-body');
 
         if (!tbody) return;
 
-        let filtered = services || [];
+        const clientById = new Map((clients || []).map(client => [client.id, client]));
+
+        let filtered = Array.isArray(services) ? services : [];
 
         if (search) {
-            const term = search.toLowerCase();
+            const term = normalizeSearchValue(search);
 
-            filtered = filtered.filter(s => {
-                const client = clients.find(c => c.id === s.client_id);
-                const equipment = s.equipment || s.device_model || '';
+            filtered = filtered.filter(service => {
+                const client = clientById.get(service.client_id || service.clientId);
+                const equipment = service.equipment || service.device_model || '';
+                const number = service.service_number || service.number || '';
 
-                return (
-                    String(s.service_number || '').includes(term) ||
-                    (client?.name || '').toLowerCase().includes(term) ||
-                    equipment.toLowerCase().includes(term) ||
-                    (s.problem || '').toLowerCase().includes(term)
-                );
+                return [
+                    number,
+                    client?.name,
+                    client?.phone,
+                    equipment,
+                    service.device_brand,
+                    service.problem,
+                    service.solution,
+                    service.status,
+                    service.notes
+                ].some(value => normalizeSearchValue(value).includes(term));
             });
         }
 
+        updateServicesSummary(filtered);
+
         if (!filtered.length) {
             tbody.innerHTML = '<tr><td colspan="7" class="no-data">Nenhum serviço registrado</td></tr>';
-
-            document.getElementById('total-quotes').textContent = '0';
-            document.getElementById('in-progress').textContent = '0';
-            document.getElementById('completed').textContent = '0';
-            document.getElementById('total-revenue').textContent = 'R$ 0';
-
+            applyResponsiveTableLabels();
             return;
         }
 
-        const quotes = filtered.filter(s => s.status === 'orcamento').length;
-
-        const inProgress = filtered.filter(s =>
-            s.status === 'em_andamento' ||
-            s.status === 'aguardando_peca'
-        ).length;
-
-        const completed = filtered.filter(s =>
-            s.status === 'finalizado' ||
-            s.status === 'entregue'
-        ).length;
-
-        const revenue = filtered
-            .filter(s => s.status === 'finalizado' || s.status === 'entregue')
-            .reduce((sum, s) => {
-                const labor = Number(s.value) || 0;
-                const partsTotal = (s.parts || []).reduce((ps, p) => ps + (Number(p.subtotal) || 0), 0);
-
-                return sum + labor + partsTotal;
-            }, 0);
-
-        document.getElementById('total-quotes').textContent = quotes;
-        document.getElementById('in-progress').textContent = inProgress;
-        document.getElementById('completed').textContent = completed;
-        document.getElementById('total-revenue').textContent = `R$ ${revenue.toFixed(2)}`;
-
-        tbody.innerHTML = filtered.map(s => {
-            const client = clients.find(c => c.id === s.client_id);
-
-            const clientName = client
-                ? client.name
-                : (s.client_id ? 'Cliente #' + s.client_id.substring(0, 6) : '-');
-
-            const equipment = s.equipment || s.device_model || '-';
-
-            const partsTotal = (s.parts || []).reduce(
-                (sum, p) => sum + (Number(p.subtotal) || 0),
-                0
-            );
-
-            const total = (Number(s.value) || 0) + partsTotal;
-
-            let statusClass = 'badge-secondary';
-            let statusName = getServiceStatusName(s.status);
-
-            if (s.status === 'orcamento') {
-                statusClass = 'badge-info';
-            } else if (s.status === 'em_andamento') {
-                statusClass = 'badge-warning';
-            } else if (s.status === 'finalizado') {
-                statusClass = 'badge-success';
-            } else if (s.status === 'convertido') {
-                statusClass = 'badge-success';
-                statusName = 'Convertido';
-            }
+        tbody.innerHTML = filtered.map(service => {
+            const client = clientById.get(service.client_id || service.clientId);
+            const clientName = client?.name || (service.client_id ? 'Cliente #' + String(service.client_id).substring(0, 6) : '-');
+            const equipment = service.equipment || service.device_model || '-';
+            const total = calculateServiceTotal(service);
+            const status = service.status || 'orcamento';
+            const { className: statusClass, label: statusName } = getServiceStatusBadge(status);
+            const serviceNumber = getServiceDisplayNumber(service);
 
             return `
                 <tr>
-                    <td class="text-center fw-bold">#${s.service_number || s.id.substring(0, 4)}</td>
+                    <td class="text-center fw-bold">${escapeHtml(serviceNumber)}</td>
                     <td>${escapeHtml(clientName)}</td>
                     <td>${escapeHtml(equipment)}</td>
-                    <td>${escapeHtml((s.problem || '').substring(0, 40))}${(s.problem || '').length > 40 ? '...' : ''}</td>
-                    <td class="text-center fw-bold">R$ ${total.toFixed(2)}</td>
+                    <td>${escapeHtml((service.problem || '').substring(0, 55))}${(service.problem || '').length > 55 ? '...' : ''}</td>
+                    <td class="text-center fw-bold">${formatMoney(total)}</td>
                     <td class="text-center">
-                        <span class="badge ${statusClass}">${statusName}</span>
+                        <span class="badge ${statusClass}">${escapeHtml(statusName)}</span>
                     </td>
                     <td class="actions">
-                        <button class="btn-view" onclick="viewService('${s.id}')" title="Visualizar">
+                        <button class="btn-view" onclick="viewService('${service.id}')" title="Visualizar">
                             <i class="fas fa-eye"></i>
                         </button>
-                        <button class="btn-print" onclick="printService('${s.id}')" title="Imprimir">
+                        <button class="btn-print" onclick="printService('${service.id}')" title="Imprimir">
                             <i class="fas fa-print"></i>
                         </button>
-                        <button class="btn-whatsapp" onclick="sendViaWhatsApp('${s.id}')" title="WhatsApp">
+                        <button class="btn-whatsapp" onclick="sendViaWhatsApp('${service.id}')" title="WhatsApp">
                             <i class="fab fa-whatsapp"></i>
                         </button>
-                        ${s.status !== 'convertido' ? `
-                            <button class="btn-success" onclick="convertServiceToSale('${s.id}')" title="Converter em venda">
+                        ${status !== 'convertido' ? `
+                            <button class="btn-success" onclick="convertServiceToSale('${service.id}')" title="Converter em venda">
                                 <i class="fas fa-shopping-cart"></i>
                             </button>
                         ` : ''}
-                        <button class="btn-edit" onclick="editService('${s.id}')" title="Editar">
+                        <button class="btn-edit" onclick="editService('${service.id}')" title="Editar">
                             <i class="fas fa-edit"></i>
                         </button>
-                        <button class="btn-delete" onclick="deleteService('${s.id}')" title="Excluir">
+                        <button class="btn-delete" onclick="deleteService('${service.id}')" title="Excluir">
                             <i class="fas fa-trash"></i>
                         </button>
                     </td>
@@ -4320,45 +4280,133 @@ async function loadServices(search = '') {
             `;
         }).join('');
 
+        applyResponsiveTableLabels();
+
     } catch (error) {
         console.error('Erro ao carregar serviços:', error);
-        showNotification('Erro ao carregar serviços', 'error');
+        showNotification(error.message || 'Erro ao carregar serviços', 'error');
     }
+}
+
+function getServiceDisplayNumber(service) {
+    return `#${service.service_number || service.number || String(service.id || '').substring(0, 6)}`;
+}
+
+function getServiceStatusBadge(status) {
+    const map = {
+        orcamento: { className: 'badge-info', label: 'Orçamento' },
+        em_andamento: { className: 'badge-warning', label: 'Em andamento' },
+        aguardando_peca: { className: 'badge-warning', label: 'Aguardando peça' },
+        finalizado: { className: 'badge-success', label: 'Finalizado' },
+        entregue: { className: 'badge-success', label: 'Entregue' },
+        convertido: { className: 'badge-success', label: 'Convertido' },
+        cancelado: { className: 'badge-danger', label: 'Cancelado' }
+    };
+
+    return map[status] || { className: 'badge-secondary', label: getServiceStatusName(status) };
+}
+
+function calculateServicePartsTotal(serviceOrParts) {
+    const parts = Array.isArray(serviceOrParts)
+        ? serviceOrParts
+        : Array.isArray(serviceOrParts?.parts)
+            ? serviceOrParts.parts
+            : [];
+
+    return parts.reduce((sum, item) => {
+        const subtotal = Number(item.subtotal ?? item.total ?? 0);
+        if (Number.isFinite(subtotal) && subtotal > 0) return sum + subtotal;
+
+        const quantity = Number(item.quantity ?? item.qty ?? 0) || 0;
+        const price = Number(item.price ?? item.sale_price ?? item.unitPrice ?? item.unit_price ?? 0) || 0;
+        return sum + (quantity * price);
+    }, 0);
+}
+
+function calculateServiceTotal(service) {
+    const labor = Number(service?.value ?? service?.labor ?? 0) || 0;
+    return labor + calculateServicePartsTotal(service);
+}
+
+function updateServicesSummary(services = []) {
+    const totalQuotes = services.filter(service => service.status === 'orcamento').length;
+    const inProgress = services.filter(service => ['em_andamento', 'aguardando_peca'].includes(service.status)).length;
+    const completed = services.filter(service => ['finalizado', 'entregue', 'convertido'].includes(service.status)).length;
+    const revenue = services
+        .filter(service => ['finalizado', 'entregue', 'convertido'].includes(service.status))
+        .reduce((sum, service) => sum + calculateServiceTotal(service), 0);
+
+    const setText = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
+    };
+
+    setText('total-quotes', totalQuotes);
+    setText('in-progress', inProgress);
+    setText('completed', completed);
+    setText('total-revenue', formatMoney(revenue));
 }
 
 async function viewService(id) {
     try {
-        const services = await window.electronAPI.getServices();
+        const [services, clients] = await Promise.all([
+            window.electronAPI.getServices(),
+            window.electronAPI.getClients()
+        ]);
+
         const service = services.find(s => s.id === id);
-        if (!service) { showNotification('Serviço não encontrado', 'error'); return; }
-        
-        const clients = await window.electronAPI.getClients();
-        // 🔧 CORREÇÃO: Buscar por client_id
-        const client = clients.find(c => c.id === service.client_id);
-        const clientName = client ? client.name : (service.client_id ? 'Cliente #' + service.client_id.substring(0, 8) : '-');
-        
-        const partsTotal = (service.parts || []).reduce((s, p) => s + (p.subtotal || 0), 0);
+        if (!service) {
+            showNotification('Serviço não encontrado', 'error');
+            return;
+        }
+
+        const client = clients.find(c => c.id === (service.client_id || service.clientId));
+        const clientName = client?.name || (service.client_id ? 'Cliente #' + String(service.client_id).substring(0, 8) : '-');
+        const phone = client?.phone ? `<br><strong>Telefone:</strong> ${escapeHtml(formatPhoneDisplay(client.phone))}` : '';
+        const partsTotal = calculateServicePartsTotal(service);
+        const labor = Number(service.value || 0) || 0;
+        const total = labor + partsTotal;
+
+        const partsHtml = Array.isArray(service.parts) && service.parts.length
+            ? `
+                <hr>
+                <strong>Peças:</strong>
+                <div style="margin-top:8px;">
+                    ${service.parts.map(part => `
+                        <div style="display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #eee;padding:4px 0;">
+                            <span>${escapeHtml(part.name || part.partName || 'Peça')}</span>
+                            <span>${Number(part.quantity || 0)}x ${formatMoney(part.price || part.unitPrice || 0)} = ${formatMoney(part.subtotal || part.total || 0)}</span>
+                        </div>
+                    `).join('')}
+                </div>
+            `
+            : '';
+
         const body = `<div style="line-height:2;">
-            <strong>Nº Orçamento:</strong> #${service.service_number || service.id.substring(0, 4)}<br>
-            <strong>Cliente:</strong> ${escapeHtml(clientName)}<br>
-            <strong>Equipamento:</strong> ${escapeHtml(service.equipment || '-')}<br>
+            <strong>Nº OS/Orçamento:</strong> ${escapeHtml(getServiceDisplayNumber(service))}<br>
+            <strong>Cliente:</strong> ${escapeHtml(clientName)}${phone}<br>
+            <strong>Equipamento:</strong> ${escapeHtml(service.equipment || service.device_model || '-')}<br>
             <strong>Problema:</strong> ${escapeHtml(service.problem || '-')}<br>
             ${service.solution ? `<strong>Solução:</strong> ${escapeHtml(service.solution)}<br>` : ''}
-            <strong>Mão de obra:</strong> R$ ${(service.value || 0).toFixed(2)}<br>
-            <strong>Total peças:</strong> R$ ${partsTotal.toFixed(2)}<br>
-            <strong>Total Geral:</strong> R$ ${((service.value || 0) + partsTotal).toFixed(2)}<br>
-            <strong>Status:</strong> ${getServiceStatusName(service.status)}<br>
-            ${service.notes ? `<strong>Observações:</strong> ${escapeHtml(service.notes)}` : ''}
+            <strong>Mão de obra:</strong> ${formatMoney(labor)}<br>
+            <strong>Total peças:</strong> ${formatMoney(partsTotal)}<br>
+            <strong>Total Geral:</strong> ${formatMoney(total)}<br>
+            <strong>Status:</strong> ${escapeHtml(getServiceStatusName(service.status))}<br>
+            ${service.notes ? `<strong>Observações:</strong> ${escapeHtml(service.notes)}<br>` : ''}
+            ${partsHtml}
         </div>`;
-        
-        showGenericModal(`Orçamento #${service.service_number || id.substring(0, 4)}`, body, [
+
+        showGenericModal(`Serviço ${getServiceDisplayNumber(service)}`, body, [
             { label: 'Converter em Venda', className: 'btn-success', onClick: () => { closeModal(); convertServiceToSale(id); } },
             { label: 'WhatsApp', className: 'btn-whatsapp', onClick: () => { closeModal(); sendViaWhatsApp(id); } },
             { label: 'Imprimir', className: 'btn-primary', onClick: () => { closeModal(); printService(id); } },
             { label: 'Editar', className: 'btn-edit', onClick: () => { closeModal(); editService(id); } },
             { label: 'Fechar', className: 'btn-secondary', onClick: () => closeModal() }
         ]);
-    } catch (e) { console.error(e); }
+    } catch (error) {
+        console.error('Erro ao visualizar serviço:', error);
+        showNotification(error.message || 'Erro ao visualizar serviço', 'error');
+    }
 }
 
 async function saveService(e) {
@@ -4368,63 +4416,87 @@ async function saveService(e) {
     const clientId = document.getElementById('service-client')?.value || null;
     const equipment = document.getElementById('service-equipment')?.value?.trim() || '';
     const problem = document.getElementById('service-problem')?.value?.trim() || '';
+    const value = parseDecimalBR(document.getElementById('service-value')?.value);
+    const status = document.getElementById('service-status')?.value || 'orcamento';
+
+    if (!clientId) {
+        showNotification('Selecione um cliente', 'error');
+        focusFirstInvalidField('service-client');
+        return;
+    }
+
+    if (!equipment || equipment.length < 2) {
+        showNotification('Informe o equipamento corretamente', 'error');
+        focusFirstInvalidField('service-equipment');
+        return;
+    }
+
+    if (!problem || problem.length < 5) {
+        showNotification('Descreva melhor o problema do aparelho', 'error');
+        focusFirstInvalidField('service-problem');
+        return;
+    }
+
+    if (value < 0) {
+        showNotification('O valor da mão de obra não pode ser negativo', 'error');
+        focusFirstInvalidField('service-value');
+        return;
+    }
+
+    const normalizedParts = currentServiceParts.map(item => ({
+        partId: item.partId || item.part_id || null,
+        part_id: item.part_id || item.partId || null,
+        name: item.name || item.partName || 'Peça',
+        partName: item.partName || item.name || 'Peça',
+        quantity: Number(item.quantity || 0) || 0,
+        price: Number(item.price ?? item.unitPrice ?? item.sale_price ?? 0) || 0,
+        unitPrice: Number(item.unitPrice ?? item.price ?? item.sale_price ?? 0) || 0,
+        subtotal: Number(item.subtotal ?? item.total ?? ((Number(item.quantity || 0) || 0) * (Number(item.price ?? item.unitPrice ?? 0) || 0))) || 0
+    }));
 
     const data = {
         id,
         client_id: clientId,
+        clientId,
         equipment,
         device_model: equipment,
         problem,
         solution: document.getElementById('service-solution')?.value?.trim() || '',
-        value: parseFloat(document.getElementById('service-value')?.value) || 0,
-        status: document.getElementById('service-status')?.value || 'orcamento',
+        value,
+        status,
         notes: document.getElementById('service-notes')?.value?.trim() || '',
-        parts: currentServiceParts
+        parts: normalizedParts
     };
 
-    if (!data.client_id) {
-        showNotification('Selecione um cliente', 'error');
-        return;
-    }
-
-    if (!data.equipment) {
-        showNotification('Informe o equipamento', 'error');
-        return;
-    }
-
-    if (!data.problem) {
-        showNotification('Descreva o problema', 'error');
-        return;
-    }
+    setFormSubmitting('service-form', true, id ? 'Atualizando...' : 'Salvando...');
 
     try {
         const result = await window.electronAPI.saveService(data);
 
-        if (result.success) {
-            showNotification(
-                id ? 'Serviço atualizado com sucesso!' : 'Serviço cadastrado com sucesso!',
-                'success'
-            );
-
-            hideServiceForm();
-
-            document.getElementById('service-form')?.reset();
-            document.getElementById('service-id').value = '';
-
-            currentServiceParts = [];
-
-            dataCache.delete('services');
-
-            await loadServices();
-            await loadDashboard();
-
-        } else {
-            showNotification(result.error || 'Erro ao salvar serviço', 'error');
+        if (result?.success === false) {
+            throw new Error(result.error || 'Erro ao salvar serviço');
         }
+
+        showNotification(id ? 'Serviço atualizado com sucesso!' : 'Serviço cadastrado com sucesso!', 'success');
+
+        hideServiceForm();
+        document.getElementById('service-form')?.reset();
+        const serviceIdInput = document.getElementById('service-id');
+        if (serviceIdInput) serviceIdInput.value = '';
+
+        currentServiceParts = [];
+        dataCache.delete('services');
+
+        await Promise.all([
+            loadServices(),
+            loadDashboard()
+        ]);
 
     } catch (error) {
         console.error('Erro ao salvar serviço:', error);
         showNotification(error.message || 'Erro ao salvar serviço', 'error');
+    } finally {
+        setFormSubmitting('service-form', false);
     }
 }
 
@@ -4434,28 +4506,30 @@ async function showServiceForm(id = null) {
     if (!container) return;
 
     container.classList.remove('hidden');
+    container.style.display = 'block';
 
     try {
-        await loadServiceClientsSelect();
-        await loadServicePartsSelect();
+        await Promise.all([
+            loadServiceClientsSelect(),
+            loadServicePartsSelect()
+        ]);
 
         currentServiceParts = [];
 
-        // Novo serviço
         if (!id) {
             document.getElementById('service-form')?.reset();
-            document.getElementById('service-id').value = '';
+            const serviceIdInput = document.getElementById('service-id');
+            if (serviceIdInput) serviceIdInput.value = '';
 
             const status = document.getElementById('service-status');
             if (status) status.value = 'orcamento';
 
             updateServicePartsTable();
             recalcServiceTotal();
-
+            focusFirstInvalidField('service-client');
             return;
         }
 
-        // Editar serviço
         const services = await window.electronAPI.getServices();
         const service = services.find(s => s.id === id);
 
@@ -4464,26 +4538,33 @@ async function showServiceForm(id = null) {
             return;
         }
 
-        const equipment =
-            service.equipment ||
-            service.device_model ||
-            '';
+        const equipment = service.equipment || service.device_model || '';
 
-        document.getElementById('service-id').value = service.id || '';
-        document.getElementById('service-client').value = service.client_id || service.clientId || '';
-        document.getElementById('service-equipment').value = equipment;
-        document.getElementById('service-problem').value = service.problem || '';
-        document.getElementById('service-solution').value = service.solution || '';
-        document.getElementById('service-value').value = service.value || 0;
-        document.getElementById('service-status').value = service.status || 'orcamento';
-        document.getElementById('service-notes').value = service.notes || '';
+        setValue('service-id', service.id || '');
+        setValue('service-client', service.client_id || service.clientId || '');
+        setValue('service-equipment', equipment);
+        setValue('service-problem', service.problem || '');
+        setValue('service-solution', service.solution || '');
+        setValue('service-value', service.value || 0);
+        setValue('service-status', service.status || 'orcamento');
+        setValue('service-notes', service.notes || '');
 
         currentServiceParts = Array.isArray(service.parts)
-            ? service.parts
+            ? service.parts.map(part => ({
+                partId: part.partId || part.part_id || null,
+                part_id: part.part_id || part.partId || null,
+                name: part.name || part.partName || 'Peça',
+                partName: part.partName || part.name || 'Peça',
+                quantity: Number(part.quantity || 0) || 0,
+                price: Number(part.price ?? part.unitPrice ?? part.sale_price ?? 0) || 0,
+                unitPrice: Number(part.unitPrice ?? part.price ?? part.sale_price ?? 0) || 0,
+                subtotal: Number(part.subtotal ?? part.total ?? 0) || 0
+            }))
             : [];
 
         updateServicePartsTable();
         recalcServiceTotal();
+        focusFirstInvalidField('service-equipment');
 
     } catch (error) {
         console.error('Erro ao abrir formulário de serviço:', error);
@@ -4493,103 +4574,182 @@ async function showServiceForm(id = null) {
 
 async function loadServiceClientsSelect() {
     const clients = await window.electronAPI.getClients();
-    document.getElementById('service-client').innerHTML = '<option value="">Selecione um cliente...</option>' + 
-        clients.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+    const select = document.getElementById('service-client');
+
+    if (!select) return;
+
+    select.innerHTML = '<option value="">Selecione um cliente...</option>' +
+        (clients || []).map(client => `<option value="${client.id}">${escapeHtml(client.name || client.email || 'Cliente')}</option>`).join('');
 }
 
 async function loadServicePartsSelect() {
     const parts = await window.electronAPI.getParts();
-
     const select = document.getElementById('service-part');
 
     if (!select) return;
 
     select.innerHTML =
         '<option value="">Selecione uma peça...</option>' +
-        parts.map(p => {
-            const price = Number(p.sale_price || p.price || 0);
-            const quantity = Number(p.quantity || 0);
+        (parts || []).map(part => {
+            const price = Number(part.sale_price ?? part.price ?? 0) || 0;
+            const quantity = Number(part.quantity ?? 0) || 0;
+            const stockText = quantity <= 0 ? 'Esgotado' : `Estoque: ${quantity}`;
 
             return `
-                <option value="${p.id}" data-price="${price}">
-                    ${escapeHtml(p.name)} (Estoque: ${quantity})
+                <option value="${part.id}" data-price="${price}" data-stock="${quantity}" ${quantity <= 0 ? 'disabled' : ''}>
+                    ${escapeHtml(part.name || 'Peça')} (${stockText}) - ${formatMoney(price)}
                 </option>
             `;
         }).join('');
 }
 
 function updateServicePartPrice() {
-    const sel = document.getElementById('service-part');
-    const opt = sel?.options[sel.selectedIndex];
-    if (opt?.dataset.price) {
-        document.getElementById('service-part-price').value = opt.dataset.price;
+    const select = document.getElementById('service-part');
+    const option = select?.options[select.selectedIndex];
+    const priceInput = document.getElementById('service-part-price');
+
+    if (option?.dataset.price && priceInput) {
+        priceInput.value = option.dataset.price;
     }
+
     updateServicePartSubtotal();
 }
 
 function updateServicePartSubtotal() {
-    const qty = parseFloat(document.getElementById('service-part-quantity').value) || 0;
-    const price = parseFloat(document.getElementById('service-part-price').value) || 0;
-    document.getElementById('service-part-subtotal').textContent = `R$ ${(qty * price).toFixed(2)}`;
+    const quantity = parseDecimalBR(document.getElementById('service-part-quantity')?.value) || 0;
+    const price = parseDecimalBR(document.getElementById('service-part-price')?.value) || 0;
+    const subtotal = document.getElementById('service-part-subtotal');
+
+    if (subtotal) subtotal.textContent = formatMoney(quantity * price);
 }
 
-function addServicePart() {
-    const partId = document.getElementById('service-part').value;
-    if (!partId) { showNotification('Selecione uma peça', 'error'); return; }
-    const quantity = parseFloat(document.getElementById('service-part-quantity').value) || 1;
-    const price = parseFloat(document.getElementById('service-part-price').value) || 0;
-    if (quantity <= 0 || price <= 0) { showNotification('Quantidade e preço devem ser maiores que zero', 'error'); return; }
-    const sel = document.getElementById('service-part');
-    const opt = sel.options[sel.selectedIndex];
-    const partName = opt.text.split(' (')[0];
-    currentServiceParts.push({ partId, name: partName, quantity, price, subtotal: price * quantity });
+async function addServicePart() {
+    const select = document.getElementById('service-part');
+    const partId = select?.value;
+
+    if (!partId) {
+        showNotification('Selecione uma peça', 'error');
+        return;
+    }
+
+    const option = select.options[select.selectedIndex];
+    const quantity = parseDecimalBR(document.getElementById('service-part-quantity')?.value) || 1;
+    const price = parseDecimalBR(document.getElementById('service-part-price')?.value) || 0;
+    const stockAvailable = Number(option?.dataset.stock ?? 0) || 0;
+
+    if (quantity <= 0) {
+        showNotification('Quantidade deve ser maior que zero', 'error');
+        focusFirstInvalidField('service-part-quantity');
+        return;
+    }
+
+    if (price < 0) {
+        showNotification('Preço da peça não pode ser negativo', 'error');
+        focusFirstInvalidField('service-part-price');
+        return;
+    }
+
+    const currentQuantityForPart = currentServiceParts
+        .filter(item => (item.partId || item.part_id) === partId)
+        .reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+
+    if (stockAvailable > 0 && currentQuantityForPart + quantity > stockAvailable) {
+        showNotification(`Estoque insuficiente. Disponível: ${stockAvailable}`, 'error');
+        return;
+    }
+
+    const partName = option.textContent.split(' (')[0].trim();
+    const subtotal = quantity * price;
+
+    const existing = currentServiceParts.find(item => (item.partId || item.part_id) === partId && Number(item.price) === price);
+
+    if (existing) {
+        existing.quantity = Number(existing.quantity || 0) + quantity;
+        existing.subtotal = Number(existing.quantity || 0) * Number(existing.price || existing.unitPrice || 0);
+    } else {
+        currentServiceParts.push({
+            partId,
+            part_id: partId,
+            name: partName,
+            partName,
+            quantity,
+            price,
+            unitPrice: price,
+            subtotal
+        });
+    }
+
     updateServicePartsTable();
     recalcServiceTotal();
-    document.getElementById('service-part').value = '';
-    document.getElementById('service-part-quantity').value = '1';
-    document.getElementById('service-part-price').value = '';
-    document.getElementById('service-part-subtotal').textContent = 'R$ 0.00';
+
+    setValue('service-part', '');
+    setValue('service-part-quantity', '1');
+    setValue('service-part-price', '');
+    const subtotalEl = document.getElementById('service-part-subtotal');
+    if (subtotalEl) subtotalEl.textContent = formatMoney(0);
 }
 
-function removeServicePart(idx) { 
-    currentServiceParts.splice(idx, 1); 
-    updateServicePartsTable(); 
-    recalcServiceTotal(); 
+function removeServicePart(idx) {
+    currentServiceParts.splice(idx, 1);
+    updateServicePartsTable();
+    recalcServiceTotal();
 }
 
 function updateServicePartsTable() {
     const tbody = document.getElementById('service-parts-body');
+
     if (!tbody) return;
-    if (!currentServiceParts.length) { 
-        tbody.innerHTML = '<tr><td colspan="5" class="no-data">Nenhuma peça adicionada</td></tr>'; 
-        return; 
+
+    if (!currentServiceParts.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="no-data">Nenhuma peça adicionada</td></tr>';
+        applyResponsiveTableLabels();
+        return;
     }
-    tbody.innerHTML = currentServiceParts.map((item, idx) => `
-        <tr>
-            <td style="max-width:200px;">${item.name}</td>
-            <td class="text-center">${item.quantity}</td>
-            <td class="text-center">R$ ${item.price.toFixed(2)}</td>
-            <td class="text-center">R$ ${item.subtotal.toFixed(2)}</td>
-            <td class="text-center">
-                <button onclick="removeServicePart(${idx})" class="btn-delete btn-small"><i class="fas fa-trash"></i></button>
-            </td>
-        </tr>
-    `).join('');
+
+    tbody.innerHTML = currentServiceParts.map((item, idx) => {
+        const quantity = Number(item.quantity || 0) || 0;
+        const price = Number(item.price ?? item.unitPrice ?? 0) || 0;
+        const subtotal = Number(item.subtotal ?? quantity * price) || 0;
+
+        return `
+            <tr>
+                <td style="max-width:200px;">${escapeHtml(item.name || item.partName || 'Peça')}</td>
+                <td class="text-center">${quantity}</td>
+                <td class="text-center">${formatMoney(price)}</td>
+                <td class="text-center">${formatMoney(subtotal)}</td>
+                <td class="text-center">
+                    <button onclick="removeServicePart(${idx})" class="btn-delete btn-small" title="Remover peça">
+                        <i class="fas fa-trash"></i>
+                    </button>
+                </td>
+            </tr>
+        `;
+    }).join('');
+
+    applyResponsiveTableLabels();
 }
 
 function recalcServiceTotal() {
-    const partsTotal = currentServiceParts.reduce((s,i) => s + i.subtotal, 0);
-    const labor = parseFloat(document.getElementById('service-value').value) || 0;
-    document.getElementById('service-parts-total').textContent = `R$ ${partsTotal.toFixed(2)}`;
-    document.getElementById('service-total-display').textContent = `R$ ${(partsTotal + labor).toFixed(2)}`;
+    const partsTotal = calculateServicePartsTotal(currentServiceParts);
+    const labor = parseDecimalBR(document.getElementById('service-value')?.value) || 0;
+
+    const partsTotalEl = document.getElementById('service-parts-total');
+    const serviceTotalEl = document.getElementById('service-total-display');
+
+    if (partsTotalEl) partsTotalEl.textContent = formatMoney(partsTotal);
+    if (serviceTotalEl) serviceTotalEl.textContent = formatMoney(partsTotal + labor);
 }
 
-function hideServiceForm() { 
-    document.getElementById('service-form-container')?.classList.add('hidden'); 
+function hideServiceForm() {
+    const container = document.getElementById('service-form-container');
+    if (container) {
+        container.classList.add('hidden');
+        container.style.display = 'none';
+    }
 }
 
-function editService(id) { 
-    showServiceForm(id); 
+function editService(id) {
+    showServiceForm(id);
 }
 
 async function deleteService(service_id) {
@@ -4597,17 +4757,17 @@ async function deleteService(service_id) {
         try {
             const result = await window.electronAPI.deleteService(service_id);
 
-            if (result?.success) {
-                showNotification('Serviço excluído com sucesso!', 'success');
-
-                dataCache.delete('services');
-
-                await loadServices();
-                await loadDashboard();
-
-            } else {
-                showNotification(result?.error || 'Erro ao excluir serviço', 'error');
+            if (result?.success === false) {
+                throw new Error(result.error || 'Erro ao excluir serviço');
             }
+
+            showNotification('Serviço excluído com sucesso!', 'success');
+            dataCache.delete('services');
+
+            await Promise.all([
+                loadServices(),
+                loadDashboard()
+            ]);
 
         } catch (error) {
             console.error('Erro ao excluir serviço:', error);
@@ -4618,85 +4778,97 @@ async function deleteService(service_id) {
 
 async function convertServiceToSale(service_id) {
     try {
-        const services = await window.electronAPI.getServices();
+        const [services, clients] = await Promise.all([
+            window.electronAPI.getServices(),
+            window.electronAPI.getClients()
+        ]);
+
         const service = services.find(s => s.id === service_id);
-        if (!service) { showNotification('Serviço não encontrado', 'error'); return; }
-        
-        const clients = await window.electronAPI.getClients();
-        // 🔧 CORREÇÃO: Buscar por client_id (snake_case)
-        const client = clients.find(c => c.id === service.client_id);
-        if (!client) { showNotification('Cliente não encontrado', 'error'); return; }
-        
-        if (!confirm(`Converter orçamento #${service.service_number || service.id.substring(0, 8)} em venda?`)) return;
-        
+        if (!service) {
+            showNotification('Serviço não encontrado', 'error');
+            return;
+        }
+
+        if (service.status === 'convertido') {
+            showNotification('Este serviço já foi convertido em venda', 'warning');
+            return;
+        }
+
+        const client = clients.find(c => c.id === (service.client_id || service.clientId));
+        if (!client) {
+            showNotification('Cliente não encontrado', 'error');
+            return;
+        }
+
+        if (!confirm(`Converter ${getServiceDisplayNumber(service)} em venda?`)) return;
+
         closeModal();
         clearSaleForm();
         showTab('sales');
-        
-        // Aguardar a aba carregar
-        await new Promise(r => setTimeout(r, 500));
-        
-        await loadSaleClients();
-        await loadSaleParts();
-        
-        // Selecionar o cliente
+
+        await new Promise(resolve => setTimeout(resolve, 500));
+        await Promise.all([
+            loadSaleClients(),
+            loadSaleParts()
+        ]);
+
         const clientSelect = document.getElementById('sale-client');
-        if (clientSelect) {
-            clientSelect.value = client.id;
-            console.log('✅ Cliente selecionado:', client.name);
-        }
-        
-        // Adicionar peças do orçamento
-        if (service.parts && service.parts.length > 0) {
-            for (const part of service.parts) {
+        if (clientSelect) clientSelect.value = client.id;
+
+        currentSale.clientId = client.id;
+        currentSale.items = [];
+
+        if (Array.isArray(service.parts) && service.parts.length) {
+            service.parts.forEach(part => {
+                const quantity = Number(part.quantity || 0) || 0;
+                const price = Number(part.price ?? part.unitPrice ?? 0) || 0;
+
                 currentSale.items.push({
-                    partId: part.partId,
-                    name: part.name,
-                    quantity: part.quantity,
-                    price: part.price,
-                    subtotal: part.subtotal
+                    partId: part.partId || part.part_id,
+                    part_id: part.part_id || part.partId,
+                    name: part.name || part.partName || 'Peça',
+                    quantity,
+                    price,
+                    subtotal: Number(part.subtotal ?? quantity * price) || 0
                 });
-            }
+            });
         }
-        
-        // Adicionar mão de obra
-        if (service.value) {
-            const laborInput = document.getElementById('sale-labor');
-            if (laborInput) laborInput.value = service.value;
-        }
-        
-        // Adicionar observações
+
+        const laborInput = document.getElementById('sale-labor');
+        if (laborInput) laborInput.value = Number(service.value || 0) || 0;
+
         const notesInput = document.getElementById('sale-notes');
         if (notesInput) {
-            notesInput.value = `ORIGEM: Orçamento #${service.service_number || service.id.substring(0, 8)}\n${service.notes || ''}`;
+            notesInput.value = `ORIGEM: ${getServiceDisplayNumber(service)}\n${service.notes || ''}`;
         }
-        
-        // Mostrar formulário de venda
+
         const container = document.getElementById('sale-form-container');
         if (container) {
             container.style.display = 'block';
             container.classList.remove('hidden');
         }
-        
+
         const newBtn = document.getElementById('new-sale-btn');
         if (newBtn) newBtn.style.display = 'none';
-        
+
         const backBtn = document.getElementById('back-to-sales-btn');
         if (backBtn) backBtn.style.display = 'inline-flex';
-        
+
         updateSaleItemsTable();
         updateSaleTotal();
         updatePaymentUI();
-        
-        // Marcar serviço como convertido
-        service.status = 'convertido';
-        await window.electronAPI.saveService(service);
-        
+
+        await window.electronAPI.saveService({
+            ...service,
+            status: 'convertido'
+        });
+
+        dataCache.delete('services');
         showNotification('Orçamento convertido! Escolha a forma de pagamento e finalize a venda.', 'success');
-        
-    } catch (error) { 
-        console.error('Erro ao converter:', error); 
-        showNotification('Erro ao converter orçamento: ' + error.message, 'error'); 
+
+    } catch (error) {
+        console.error('Erro ao converter:', error);
+        showNotification('Erro ao converter orçamento: ' + error.message, 'error');
     }
 }
 
