@@ -7523,3 +7523,383 @@ console.log('💳 Cartão de crédito = PAGO | 📄 Boleto = PENDENTE');
         setInterval(applyResponsiveTableLabelsV15, 4000);
     });
 })();
+
+// ============ PATCH V16 - FINANCEIRO, COMPRAS, VENDAS, CAIXA E DASHBOARD ==========
+(function smartTechRendererV16FinancePatch() {
+    const ST16 = window.SmartTechUtils || {};
+    const money = ST16.money || function(value) {
+        if (value === null || value === undefined || value === '') return 0;
+        if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+        const normalized = String(value)
+            .replace(/R\$/g, '')
+            .replace(/\s/g, '')
+            .replace(/\./g, '')
+            .replace(',', '.');
+        const n = Number(normalized);
+        return Number.isFinite(n) ? n : 0;
+    };
+    const brl = ST16.brl || function(value) {
+        return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(money(value));
+    };
+    const clearCache = ST16.clearCache || function(keys) {
+        try {
+            if (!window.dataCache) return;
+            if (!keys) return window.dataCache.clear();
+            keys.forEach(k => window.dataCache.delete(k));
+        } catch {}
+    };
+
+    const api = window.electronAPI || {};
+    const original = {
+        savePurchase: api.savePurchase?.bind(api),
+        saveSale: api.saveSale?.bind(api),
+        saveExpense: api.saveExpense?.bind(api),
+        getExpenses: api.getExpenses?.bind(api),
+        getPurchases: api.getPurchases?.bind(api),
+        getSales: api.getSales?.bind(api),
+        getParts: api.getParts?.bind(api),
+        getClients: api.getClients?.bind(api),
+        getSuppliers: api.getSuppliers?.bind(api),
+        getServices: api.getServices?.bind(api),
+        getCashStatus: api.getCashStatus?.bind(api),
+        getCashEntries: api.getCashEntries?.bind(api),
+        saveCashEntry: api.saveCashEntry?.bind(api),
+        getStats: api.getStats?.bind(api)
+    };
+
+    function normalizePaymentStatus(value) {
+        const v = String(value || '').toLowerCase().trim();
+        if (['pago', 'paid', 'conferida', 'concluida', 'quitado'].includes(v)) return 'pago';
+        return 'pendente';
+    }
+
+    function purchasePaymentStatusFromScreen(purchase = {}) {
+        const field = document.getElementById('purchase-payment-status');
+        return normalizePaymentStatus(
+            field?.value ||
+            purchase.payment_status ||
+            purchase.paymentStatus ||
+            purchase.status ||
+            'pendente'
+        );
+    }
+
+    function ensurePurchasePaymentStatusField() {
+        const paymentMethod = document.getElementById('purchase-payment-method');
+        const modal = document.getElementById('purchase-modal');
+        if (!paymentMethod || !modal || document.getElementById('purchase-payment-status')) return;
+
+        const wrapper = document.createElement('div');
+        wrapper.className = 'form-group smarttech-v16-payment-status';
+        wrapper.innerHTML = `
+            <label for="purchase-payment-status">Status do pagamento da nota</label>
+            <select id="purchase-payment-status">
+                <option value="pago">Pago</option>
+                <option value="pendente">Vai ser pago / Pendente</option>
+            </select>
+            <small style="display:block;margin-top:4px;color:#64748b;">Se marcar pago, entra nas despesas como pago. Se marcar pendente, fica a pagar.</small>
+        `;
+
+        const group = paymentMethod.closest('.form-group') || paymentMethod.parentElement;
+        group?.insertAdjacentElement('afterend', wrapper);
+    }
+
+    function setPurchasePaymentStatusOnEdit(purchase = {}) {
+        ensurePurchasePaymentStatusField();
+        const field = document.getElementById('purchase-payment-status');
+        if (field) field.value = purchasePaymentStatusFromScreen(purchase);
+    }
+
+    async function getArray(fetcher, fallback = []) {
+        try {
+            const data = await fetcher();
+            return Array.isArray(data) ? data : fallback;
+        } catch (error) {
+            console.warn('V16 fallback:', error.message);
+            return fallback;
+        }
+    }
+
+    function saleDateISO(sale) {
+        return String(sale.created_at || sale.date || sale.sale_date || '').slice(0, 10);
+    }
+
+    function isSalePaid(sale = {}) {
+        const status = String(sale.status || sale.payment_status || sale.paymentStatus || '').toLowerCase();
+        return ['concluida', 'pago', 'paid', 'finalizada'].includes(status);
+    }
+
+    function calculateSaleProfit(sale = {}, parts = []) {
+        const items = Array.isArray(sale.items) ? sale.items : [];
+        let revenue = 0;
+        let cost = 0;
+
+        items.forEach(item => {
+            const type = item.item_type || item.type || '';
+            const qty = Number(item.quantity) || 1;
+            const price = money(item.price ?? item.unitPrice ?? item.sale_price ?? item.total);
+            const lineTotal = money(item.total ?? item.subtotal) || qty * price;
+            revenue += lineTotal;
+
+            if (type === 'labor' || item.name === 'Mão de obra' || item.partName === 'Mão de obra') return;
+
+            const partId = item.part_id || item.partId;
+            const part = parts.find(p => p.id === partId) || {};
+            const itemCost = money(item.cost_price ?? item.costPrice ?? part.cost_price ?? part.costPrice ?? 0);
+            cost += qty * itemCost;
+        });
+
+        const labor = money(sale.labor);
+        const total = money(sale.total_amount ?? sale.total) || revenue + labor;
+        const discount = money(sale.discount_amount ?? sale.discount);
+        const estimatedProfit = Math.max(0, total - cost - discount);
+
+        return { revenue: total, cost, estimatedProfit };
+    }
+
+    async function syncPurchaseExpense(purchase = {}, result = {}, status = 'pendente') {
+        if (!original.saveExpense) return;
+
+        const total = money(purchase.total_amount ?? purchase.total);
+        if (total <= 0) return;
+
+        const purchaseId = result?.data?.id || result?.id || purchase.id || null;
+        const invoice = purchase.invoiceNumber || purchase.invoice_number || 'sem número';
+        const description = `Compra de peças NF-e ${invoice}`;
+        const dueDate = purchase.due_date || purchase.dueDate || new Date().toISOString().slice(0, 10);
+        const paymentMethod = purchase.payment_method || purchase.paymentMethod || 'dinheiro';
+
+        let existing = null;
+        if (original.getExpenses) {
+            const expenses = await getArray(original.getExpenses);
+            existing = expenses.find(e =>
+                (purchaseId && (e.reference_id === purchaseId || e.referenceId === purchaseId)) ||
+                String(e.description || '').toLowerCase() === description.toLowerCase()
+            );
+        }
+
+        await original.saveExpense({
+            id: existing?.id || null,
+            date: purchase.entryDate || purchase.entry_date || purchase.date || new Date().toISOString(),
+            category: 'pecas',
+            description,
+            amount: total,
+            payment_method: paymentMethod,
+            paymentMethod,
+            due_date: dueDate,
+            dueDate,
+            status,
+            notes: purchase.notes || '',
+            reference_type: 'purchase',
+            referenceType: 'purchase',
+            reference_id: purchaseId,
+            referenceId: purchaseId
+        });
+    }
+
+    async function syncSaleCashEntry(sale = {}, result = {}) {
+        if (!original.saveCashEntry || !original.getCashStatus) return;
+        if (!isSalePaid(sale)) return;
+
+        const status = await original.getCashStatus().catch(() => ({}));
+        const isOpen = status.isOpen === true || status.is_open === true || status.status === 'aberto' || status.cash_register?.status === 'aberto';
+        if (!isOpen) return;
+
+        const saleId = result?.data?.id || result?.id || sale.id || null;
+        const amount = money(sale.total_amount ?? sale.total);
+        if (amount <= 0) return;
+
+        if (original.getCashEntries && saleId) {
+            const entries = await getArray(original.getCashEntries);
+            const alreadyExists = entries.some(e =>
+                (e.reference_id === saleId || e.referenceId === saleId) ||
+                String(e.description || '').includes(`Venda ${saleId}`)
+            );
+            if (alreadyExists) return;
+        }
+
+        const parts = await getArray(original.getParts);
+        const profit = calculateSaleProfit(sale, parts);
+        const paymentMethod = sale.payment_method || sale.paymentMethod || 'dinheiro';
+
+        await original.saveCashEntry({
+            type: 'entrada',
+            description: `Venda ${saleId || ''} - ${sale.clientName || 'Consumidor final'} | Lucro estimado: ${brl(profit.estimatedProfit)}`,
+            amount,
+            payment_method: paymentMethod,
+            paymentMethod,
+            reference_type: 'sale',
+            referenceType: 'sale',
+            reference_id: saleId,
+            referenceId: saleId
+        });
+    }
+
+    api.savePurchase = async function savePurchaseV16(purchase = {}) {
+        if (!original.savePurchase) throw new Error('API de compras não encontrada.');
+
+        const paymentStatus = purchasePaymentStatusFromScreen(purchase);
+        const body = {
+            ...purchase,
+            payment_status: paymentStatus,
+            paymentStatus,
+            status: paymentStatus === 'pago' ? 'conferida' : 'pendente'
+        };
+
+        const result = await original.savePurchase(body);
+
+        if (result?.success !== false) {
+            await syncPurchaseExpense(body, result, paymentStatus).catch(error => {
+                console.warn('Não foi possível lançar a compra em despesas:', error.message);
+            });
+            clearCache(['purchases', 'expenses', 'parts']);
+        }
+
+        return result;
+    };
+
+    api.saveSale = async function saveSaleV16(sale = {}) {
+        if (!original.saveSale) throw new Error('API de vendas não encontrada.');
+
+        const result = await original.saveSale(sale);
+
+        if (result?.success !== false) {
+            await syncSaleCashEntry(sale, result).catch(error => {
+                console.warn('Não foi possível lançar venda no caixa:', error.message);
+            });
+            clearCache(['sales', 'parts', 'cash']);
+        }
+
+        return result;
+    };
+
+    api.getStats = async function getStatsV16() {
+        const [clients, suppliers, parts, sales, services] = await Promise.all([
+            getArray(original.getClients),
+            getArray(original.getSuppliers),
+            getArray(original.getParts),
+            getArray(original.getSales),
+            getArray(original.getServices)
+        ]);
+
+        const today = new Date().toISOString().slice(0, 10);
+        const paidSalesToday = sales.filter(s => saleDateISO(s) === today && isSalePaid(s));
+        const allSalesToday = sales.filter(s => saleDateISO(s) === today);
+
+        const totalStockUnits = parts.reduce((sum, p) => sum + (Number(p.quantity ?? p.stock ?? 0) || 0), 0);
+        const lowStock = parts.filter(p => {
+            const qty = Number(p.quantity ?? p.stock ?? 0) || 0;
+            const min = Number(p.min_stock ?? p.minStock ?? p.minQuantity ?? 0) || 0;
+            return min > 0 && qty <= min;
+        }).length;
+
+        return {
+            totalClients: clients.length,
+            totalSuppliers: suppliers.length,
+            totalParts: totalStockUnits,
+            lowStock,
+            todaySales: allSalesToday.length,
+            revenueToday: paidSalesToday.reduce((sum, s) => sum + money(s.total_amount ?? s.total), 0),
+            pendingServices: services.filter(s => ['orcamento', 'em_andamento', 'aguardando_peca'].includes(s.status)).length,
+            overduePayments: sales.filter(s => ['pendente', 'pending'].includes(String(s.status || s.payment_status || s.paymentStatus).toLowerCase())).length
+        };
+    };
+
+    async function updateCashProfitBoxV16() {
+        const balanceEl = document.getElementById('cash-current-balance');
+        if (!balanceEl || !original.getSales) return;
+
+        const [sales, parts] = await Promise.all([
+            getArray(original.getSales),
+            getArray(original.getParts)
+        ]);
+
+        const today = new Date().toISOString().slice(0, 10);
+        const paidToday = sales.filter(s => saleDateISO(s) === today && isSalePaid(s));
+        const totals = paidToday.reduce((acc, sale) => {
+            const p = calculateSaleProfit(sale, parts);
+            acc.revenue += p.revenue;
+            acc.cost += p.cost;
+            acc.profit += p.estimatedProfit;
+            return acc;
+        }, { revenue: 0, cost: 0, profit: 0 });
+
+        let box = document.getElementById('cash-profit-estimated-v16');
+        if (!box) {
+            box = document.createElement('div');
+            box.id = 'cash-profit-estimated-v16';
+            box.style.cssText = 'margin-top:10px;padding:12px;border-radius:10px;background:#ecfdf5;border:1px solid #bbf7d0;color:#166534;font-weight:600;';
+            const parent = balanceEl.closest('.stat-card, .dashboard-card, .card') || balanceEl.parentElement;
+            parent?.insertAdjacentElement('afterend', box);
+        }
+
+        box.innerHTML = `💰 Lucro estimado de hoje: <strong>${brl(totals.profit)}</strong> <span style="font-weight:400;color:#64748b;">(vendas pagas: ${brl(totals.revenue)} | custo peças: ${brl(totals.cost)})</span>`;
+    }
+
+    if (typeof window.showPurchaseModal === 'function') {
+        const oldShowPurchaseModal = window.showPurchaseModal;
+        window.showPurchaseModal = function showPurchaseModalV16(id = null) {
+            const ret = oldShowPurchaseModal.apply(this, arguments);
+            setTimeout(async () => {
+                ensurePurchasePaymentStatusField();
+                if (id && original.getPurchases) {
+                    const purchases = await getArray(original.getPurchases);
+                    const purchase = purchases.find(p => p.id === id);
+                    if (purchase) setPurchasePaymentStatusOnEdit(purchase);
+                } else {
+                    const field = document.getElementById('purchase-payment-status');
+                    if (field) field.value = 'pago';
+                }
+            }, 250);
+            return ret;
+        };
+        try { showPurchaseModal = window.showPurchaseModal; } catch {}
+    }
+
+    if (typeof window.loadCashPanel === 'function') {
+        const oldLoadCashPanel = window.loadCashPanel;
+        window.loadCashPanel = async function loadCashPanelV16() {
+            const ret = await oldLoadCashPanel.apply(this, arguments);
+            await updateCashProfitBoxV16().catch(error => console.warn('Lucro no caixa não atualizado:', error.message));
+            return ret;
+        };
+        try { loadCashPanel = window.loadCashPanel; } catch {}
+    }
+
+    if (typeof window.loadDashboard === 'function') {
+        const oldLoadDashboard = window.loadDashboard;
+        window.loadDashboard = async function loadDashboardV16() {
+            clearCache(['sales', 'parts']);
+            return oldLoadDashboard.apply(this, arguments);
+        };
+        try { loadDashboard = window.loadDashboard; } catch {}
+    }
+
+    if (typeof window.loadPurchasesTable === 'function') {
+        const oldLoadPurchasesTable = window.loadPurchasesTable;
+        window.loadPurchasesTable = async function loadPurchasesTableV16(search = '') {
+            await oldLoadPurchasesTable.apply(this, arguments);
+            const purchases = await getArray(original.getPurchases);
+            document.querySelectorAll('#purchases-table-body tr').forEach(row => {
+                const nf = row.children?.[0]?.textContent?.trim();
+                const purchase = purchases.find(p => String(p.invoiceNumber || p.invoice_number || '-') === nf);
+                if (!purchase) return;
+                const status = normalizePaymentStatus(purchase.payment_status || purchase.paymentStatus || purchase.status);
+                const cell = row.children?.[5];
+                if (cell) {
+                    cell.innerHTML = status === 'pago'
+                        ? '<span class="badge badge-success">Pago</span>'
+                        : '<span class="badge badge-warning">A pagar</span>';
+                }
+            });
+        };
+        try { loadPurchasesTable = window.loadPurchasesTable; } catch {}
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+        setTimeout(ensurePurchasePaymentStatusField, 1000);
+        setTimeout(() => updateCashProfitBoxV16().catch(() => {}), 1500);
+    });
+
+    console.log('✅ Patch V16 financeiro carregado: compras→despesas, vendas→caixa, lucro e dashboard por estoque real.');
+})();
