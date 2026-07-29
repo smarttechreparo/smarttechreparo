@@ -2241,6 +2241,81 @@ function onlyDigits(value) {
 }
 
 
+function getValue(id) {
+    return document.getElementById(id)?.value?.trim() || '';
+}
+
+function setValue(id, value = '') {
+    const el = document.getElementById(id);
+    if (el) el.value = value ?? '';
+}
+
+function cleanDigits(value) {
+    return String(value ?? '').replace(/\D/g, '');
+}
+
+function formatDocumentDisplay(value) {
+    const digits = cleanDigits(value);
+
+    if (digits.length === 11) {
+        return digits.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
+    }
+
+    if (digits.length === 14) {
+        return digits.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
+    }
+
+    return value || '';
+}
+
+function formatCepDisplay(value) {
+    const digits = cleanDigits(value);
+
+    if (digits.length === 8) {
+        return digits.replace(/(\d{5})(\d{3})/, '$1-$2');
+    }
+
+    return value || '';
+}
+
+function formatPhoneDisplay(value) {
+    return formatarTelefoneAPI(value || '');
+}
+
+function isValidEmail(value) {
+    if (!value) return true;
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+}
+
+function setFormSubmitting(formId, submitting, label = 'Salvando...') {
+    const form = document.getElementById(formId);
+    const button = form?.querySelector('button[type="submit"], .btn-primary');
+
+    if (!button) return;
+
+    if (submitting) {
+        button.dataset.originalText = button.innerHTML;
+        button.disabled = true;
+        button.innerHTML = `<i class="fas fa-spinner fa-spin"></i> ${label}`;
+    } else {
+        button.disabled = false;
+        if (button.dataset.originalText) {
+            button.innerHTML = button.dataset.originalText;
+            delete button.dataset.originalText;
+        }
+    }
+}
+
+function focusFirstInvalidField(id) {
+    const el = document.getElementById(id);
+    if (el) {
+        el.focus();
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+}
+
+
+
 /**
  * Aplica os títulos das colunas como rótulos nas células.
  * Usado pelo layout mobile, onde cada linha da tabela vira um card.
@@ -2270,12 +2345,13 @@ async function loadClients(search = '') {
     try {
         const clients = await getCachedData('clients', () => window.electronAPI.getClients());
         const tbody = document.querySelector('#clients-table tbody');
+
         if (!tbody) return;
 
         const searchText = normalizeSearchValue(search);
-        const searchDigits = onlyDigits(search);
+        const searchDigits = cleanDigits(search);
 
-        const filtered = !searchText && !searchDigits
+        const filtered = (!searchText && !searchDigits)
             ? clients
             : clients.filter((client) => {
                 const textFields = [
@@ -2284,311 +2360,258 @@ async function loadClients(search = '') {
                     client.city,
                     client.state,
                     client.address,
-                    client.district
+                    client.district,
+                    client.complement,
+                    client.notes
                 ].map(normalizeSearchValue);
 
                 const digitFields = [
                     client.phone,
                     client.document,
                     client.cep
-                ].map(onlyDigits);
+                ].map(cleanDigits);
 
                 const matchesText = searchText && textFields.some(value => value.includes(searchText));
                 const matchesDigits = searchDigits && digitFields.some(value => value.includes(searchDigits));
 
-                return matchesText || matchesDigits;
+                return Boolean(matchesText || matchesDigits);
             });
-        
-        if (!filtered.length) { 
-            tbody.innerHTML = `<tr><td colspan="6" class="no-data">${searchText || searchDigits ? 'Nenhum cliente encontrado para esta busca' : 'Nenhum cliente cadastrado'}</td></tr>`; 
+
+        if (!filtered.length) {
+            tbody.innerHTML = `<tr><td colspan="6" class="no-data">${searchText || searchDigits ? 'Nenhum cliente encontrado para esta busca' : 'Nenhum cliente cadastrado'}</td></tr>`;
             applyResponsiveTableLabels?.();
-            return; 
+            return;
         }
-        
-        tbody.innerHTML = filtered.map(c => {
-            let docFormatted = '';
-            let docType = '';
-            
-            if (c.document) {
-                const docNumbers = onlyDigits(c.document);
-                
-                if (docNumbers.length === 11) {
-                    docFormatted = docNumbers.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
-                    docType = 'CPF';
-                } else if (docNumbers.length === 14) {
-                    docFormatted = docNumbers.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
-                    docType = 'CNPJ';
-                } else {
-                    docFormatted = c.document;
-                    docType = 'Doc';
-                }
-            } else {
-                docFormatted = '-';
-                docType = '';
-            }
-            
-            const name = escapeHtml(c.name || '');
-            const phone = escapeHtml(c.phone || '');
-            const email = escapeHtml(c.email || '');
-            const city = escapeHtml(c.city || '-');
-            
-            const dateValue = c.createdAt || c.created_at;
-            const date = dateValue ? new Date(dateValue).toLocaleDateString('pt-BR') : '-';
-            
+
+        tbody.innerHTML = filtered.map(client => {
+            const documentDigits = cleanDigits(client.document);
+            const documentFormatted = formatDocumentDisplay(client.document);
+            const documentType = documentDigits.length === 11 ? 'CPF' : documentDigits.length === 14 ? 'CNPJ' : 'Doc';
+            const createdAt = client.createdAt || client.created_at;
+            const date = createdAt ? new Date(createdAt).toLocaleDateString('pt-BR') : '-';
+
             return `
-            <tr>
-                <td>
-                    <div class="cell-primary">${name}</div>
-                    ${docFormatted !== '-' ? `<div class="cell-secondary">${docType}: ${escapeHtml(docFormatted)}</div>` : ''}
-                </td>
-                <td>${phone}</td>
-                <td>${email}</td>
-                <td>${city}</td>
-                <td>${date}</td>
-                <td class="actions">
-                    <button class="btn-view" onclick="viewClient('${c.id}')" title="Visualizar cliente"><i class="fas fa-eye"></i></button>
-                    <button class="btn-edit" onclick="editClient('${c.id}')" title="Editar cliente"><i class="fas fa-edit"></i></button>
-                    <button class="btn-delete" onclick="deleteClient('${c.id}')" title="Excluir cliente"><i class="fas fa-trash"></i></button>
-                </td>
-            </tr>
+                <tr>
+                    <td>
+                        <div class="cell-primary">${escapeHtml(client.name || '-')}</div>
+                        ${documentDigits ? `<div class="cell-secondary">${documentType}: ${escapeHtml(documentFormatted)}</div>` : ''}
+                    </td>
+                    <td>${escapeHtml(formatPhoneDisplay(client.phone) || '-')}</td>
+                    <td>${escapeHtml(client.email || '-')}</td>
+                    <td>${escapeHtml(client.city || '-')}</td>
+                    <td>${escapeHtml(date)}</td>
+                    <td class="actions">
+                        <button class="btn-view" onclick="viewClient('${client.id}')" title="Visualizar cliente"><i class="fas fa-eye"></i></button>
+                        <button class="btn-edit" onclick="editClient('${client.id}')" title="Editar cliente"><i class="fas fa-edit"></i></button>
+                        <button class="btn-delete" onclick="deleteClient('${client.id}')" title="Excluir cliente"><i class="fas fa-trash"></i></button>
+                    </td>
+                </tr>
             `;
         }).join('');
 
         applyResponsiveTableLabels?.();
+
     } catch (error) {
         console.error('Erro ao carregar clientes:', error);
-        showNotification('Erro ao carregar clientes', 'error');
+        showNotification(error.message || 'Erro ao carregar clientes', 'error');
     }
 }
 
 async function viewClient(id) {
     try {
         const clients = await window.electronAPI.getClients();
-        const c = clients.find(x => x.id === id);
-        if (!c) { showNotification('Cliente não encontrado', 'error'); return; }
-        
-        let docDisplay = c.document || '-';
-        if (docDisplay && docDisplay.length === 11) {
-            docDisplay = docDisplay.replace(/(\d{3})(\d{3})(\d{3})(\d{2})/, '$1.$2.$3-$4');
-        } else if (docDisplay && docDisplay.length === 14) {
-            docDisplay = docDisplay.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
+        const client = clients.find(item => item.id === id);
+
+        if (!client) {
+            showNotification('Cliente não encontrado', 'error');
+            return;
         }
-        
-        const docLabel = (c.document || '').length === 11 ? 'CPF' : 
-                        (c.document || '').length === 14 ? 'CNPJ' : 'CPF/CNPJ';
-        
-        const body = `<div style="line-height:2;">
-            <strong>Nome:</strong> ${escapeHtml(c.name)}<br>
-            <strong>Telefone:</strong> ${escapeHtml(c.phone)}<br>
-            <strong>Email:</strong> ${escapeHtml(c.email || '-')}<br>
-            <strong>${docLabel}:</strong> ${escapeHtml(docDisplay)}<br>
-            <strong>Endereço:</strong> ${escapeHtml(c.address || '')}, ${escapeHtml(c.number || '')} ${escapeHtml(c.complement || '')}<br>
-            <strong>Bairro:</strong> ${escapeHtml(c.district || '-')}<br>
-            <strong>Cidade/UF:</strong> ${escapeHtml(c.city || '-')}/${escapeHtml(c.state || '-')}<br>
-            <strong>CEP:</strong> ${escapeHtml(c.cep || '-')}
-        </div>`;
-        
+
+        const documentDigits = cleanDigits(client.document);
+        const documentLabel = documentDigits.length === 11 ? 'CPF' : documentDigits.length === 14 ? 'CNPJ' : 'CPF/CNPJ';
+
+        const body = `
+            <div style="line-height:2;">
+                <strong>Nome:</strong> ${escapeHtml(client.name || '-')}<br>
+                <strong>Telefone:</strong> ${escapeHtml(formatPhoneDisplay(client.phone) || '-')}<br>
+                <strong>Email:</strong> ${escapeHtml(client.email || '-')}<br>
+                <strong>${documentLabel}:</strong> ${escapeHtml(formatDocumentDisplay(client.document) || '-')}<br>
+                <strong>Endereço:</strong> ${escapeHtml(client.address || '-')}, ${escapeHtml(client.number || '')} ${escapeHtml(client.complement || '')}<br>
+                <strong>Bairro:</strong> ${escapeHtml(client.district || '-')}<br>
+                <strong>Cidade/UF:</strong> ${escapeHtml(client.city || '-')}/${escapeHtml(client.state || '-')}<br>
+                <strong>CEP:</strong> ${escapeHtml(formatCepDisplay(client.cep) || '-')}
+            </div>
+        `;
+
         showGenericModal('Detalhes do Cliente', body, [
+            { label: 'Editar', className: 'btn-primary', onClick: () => { closeModal(); editClient(client.id); } },
             { label: 'Fechar', className: 'btn-secondary', onClick: () => closeModal() }
         ]);
-    } catch (e) { console.error(e); }
+
+    } catch (error) {
+        console.error('Erro ao visualizar cliente:', error);
+        showNotification('Erro ao visualizar cliente', 'error');
+    }
 }
 
 async function saveClient(e) {
     e.preventDefault();
+
     const data = {
-        id: document.getElementById('client-id').value || null,
-        name: document.getElementById('client-name').value,
-        phone: document.getElementById('client-phone').value,
-        email: document.getElementById('client-email').value,
-        document: document.getElementById('client-document').value,
-        cep: document.getElementById('client-cep').value,
-        address: document.getElementById('client-address').value,
-        number: document.getElementById('client-number').value,
-        complement: document.getElementById('client-complement').value,
-        district: document.getElementById('client-district').value,
-        city: document.getElementById('client-city').value,
-        state: document.getElementById('client-state').value
+        id: getValue('client-id') || null,
+        name: getValue('client-name'),
+        phone: cleanDigits(getValue('client-phone')),
+        email: getValue('client-email').toLowerCase(),
+        document: cleanDigits(getValue('client-document')),
+        cep: cleanDigits(getValue('client-cep')),
+        address: getValue('client-address'),
+        number: getValue('client-number'),
+        complement: getValue('client-complement'),
+        district: getValue('client-district'),
+        city: getValue('client-city'),
+        state: getValue('client-state').toUpperCase()
     };
-    if (!data.name || !data.phone) { 
-        showNotification('Nome e Telefone são obrigatórios', 'error'); 
-        return; 
+
+    if (!data.name) {
+        showNotification('Informe o nome do cliente.', 'error');
+        focusFirstInvalidField('client-name');
+        return;
     }
+
+    if (data.phone.length < 10 || data.phone.length > 11) {
+        showNotification('Informe um telefone com DDD.', 'error');
+        focusFirstInvalidField('client-phone');
+        return;
+    }
+
+    if (data.email && !isValidEmail(data.email)) {
+        showNotification('Informe um e-mail válido.', 'error');
+        focusFirstInvalidField('client-email');
+        return;
+    }
+
+    if (data.document && ![11, 14].includes(data.document.length)) {
+        showNotification('CPF deve ter 11 dígitos ou CNPJ deve ter 14 dígitos.', 'error');
+        focusFirstInvalidField('client-document');
+        return;
+    }
+
+    if (data.cep && data.cep.length !== 8) {
+        showNotification('CEP deve ter 8 dígitos.', 'error');
+        focusFirstInvalidField('client-cep');
+        return;
+    }
+
+    setFormSubmitting('client-form', true);
+
     try {
         const result = await window.electronAPI.saveClient(data);
-        if (result.success) {
+
+        if (result?.success) {
             showNotification('Cliente salvo com sucesso!', 'success');
             hideClientForm();
-            document.getElementById('client-form').reset();
-            document.getElementById('client-id').value = '';
+            document.getElementById('client-form')?.reset();
+            setValue('client-id', '');
+
             dataCache.delete('clients');
-            await loadClients();
+            await loadClients(getValue('client-search'));
             await loadDashboard();
-        } else { 
-            showNotification(result.error || 'Erro ao salvar cliente', 'error'); 
+        } else {
+            showNotification(result?.error || 'Erro ao salvar cliente', 'error');
         }
-    } catch (error) { 
-        console.error(error); 
-        showNotification(error.message || 'Erro ao salvar cliente', 'error'); 
+
+    } catch (error) {
+        console.error('Erro ao salvar cliente:', error);
+        showNotification(error.message || 'Erro ao salvar cliente', 'error');
+    } finally {
+        setFormSubmitting('client-form', false);
     }
 }
 
 function showClientForm(id = null) {
-
     const container = document.getElementById('client-form-container');
 
     if (!container) return;
 
     container.classList.remove('hidden');
 
-    // NOVO CLIENTE
     if (!id) {
-
-        document.getElementById('client-form').reset();
-
-        document.getElementById('client-id').value = '';
-
+        document.getElementById('client-form')?.reset();
+        setValue('client-id', '');
+        setTimeout(() => document.getElementById('client-name')?.focus(), 50);
         return;
-
     }
 
-    // EDITAR CLIENTE
     window.electronAPI.getClients()
-
         .then(clients => {
-
-            const client = clients.find(c => c.id === id);
+            const client = clients.find(item => item.id === id);
 
             if (!client) {
-
                 showNotification('Cliente não encontrado.', 'error');
-
                 return;
-
             }
 
-            document.getElementById('client-id').value = client.id || '';
+            setValue('client-id', client.id);
+            setValue('client-name', client.name);
+            setValue('client-phone', formatPhoneDisplay(client.phone));
+            setValue('client-email', client.email);
+            setValue('client-document', formatDocumentDisplay(client.document));
+            setValue('client-cep', formatCepDisplay(client.cep));
+            setValue('client-address', client.address);
+            setValue('client-number', client.number);
+            setValue('client-complement', client.complement);
+            setValue('client-district', client.district);
+            setValue('client-city', client.city);
+            setValue('client-state', client.state);
 
-            document.getElementById('client-name').value = client.name || '';
-
-            // TELEFONE FORMATADO
-            document.getElementById('client-phone').value =
-                formatarTelefoneAPI(client.phone || '');
-
-            document.getElementById('client-email').value =
-                client.email || '';
-
-            // CPF / CNPJ FORMATADO
-            let documentValue = client.document || '';
-
-            if (documentValue.length === 11) {
-
-                documentValue = documentValue.replace(
-                    /(\d{3})(\d{3})(\d{3})(\d{2})/,
-                    '$1.$2.$3-$4'
-                );
-
-            } else if (documentValue.length === 14) {
-
-                documentValue = documentValue.replace(
-                    /(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/,
-                    '$1.$2.$3/$4-$5'
-                );
-
-            }
-
-            document.getElementById('client-document').value =
-                documentValue;
-
-            // CEP FORMATADO
-            let cep = client.cep || '';
-
-            if (cep.length === 8) {
-
-                cep = cep.replace(
-                    /(\d{5})(\d{3})/,
-                    '$1-$2'
-                );
-
-            }
-
-            document.getElementById('client-cep').value = cep;
-
-            document.getElementById('client-address').value =
-                client.address || '';
-
-            document.getElementById('client-number').value =
-                client.number || '';
-
-            document.getElementById('client-complement').value =
-                client.complement || '';
-
-            document.getElementById('client-district').value =
-                client.district || '';
-
-            document.getElementById('client-city').value =
-                client.city || '';
-
-            document.getElementById('client-state').value =
-                client.state || '';
-
+            setTimeout(() => document.getElementById('client-name')?.focus(), 50);
         })
-
         .catch(error => {
-
             console.error(error);
-
-            showNotification(
-                'Erro ao carregar cliente.',
-                'error'
-            );
-
+            showNotification('Erro ao carregar cliente.', 'error');
         });
-
 }
 
-function hideClientForm() { 
-    document.getElementById('client-form-container')?.classList.add('hidden'); 
+function hideClientForm() {
+    document.getElementById('client-form-container')?.classList.add('hidden');
 }
 
-function editClient(id) { 
-    showClientForm(id); 
+function editClient(id) {
+    showClientForm(id);
 }
 
 async function deleteClient(id) {
     confirmAction('Tem certeza que deseja excluir este cliente?', async () => {
         try {
             const result = await window.electronAPI.deleteClient(id);
-            if (result.success) { 
-                showNotification('Cliente excluído com sucesso!', 'success'); 
+
+            if (result?.success) {
+                showNotification('Cliente excluído com sucesso!', 'success');
                 dataCache.delete('clients');
-                await loadClients(); 
-                await loadDashboard(); 
-            } else { 
-                showNotification(result.error || 'Erro ao excluir cliente', 'error'); 
+                await loadClients(getValue('client-search'));
+                await loadDashboard();
+            } else {
+                showNotification(result?.error || 'Erro ao excluir cliente', 'error');
             }
-        } catch (error) { 
-            console.error(error); 
-            showNotification(error.message || 'Erro ao excluir cliente', 'error'); 
+
+        } catch (error) {
+            console.error('Erro ao excluir cliente:', error);
+            showNotification(error.message || 'Erro ao excluir cliente', 'error');
         }
     });
 }
 
+
 // ============ FORNECEDORES ==========
 async function loadSuppliers(search = '') {
     try {
-        console.log('📋 Carregando fornecedores...');
         const suppliers = await getCachedData('suppliers', () => window.electronAPI.getSuppliers());
-        console.log('✅ Fornecedores carregados:', suppliers.length);
-
         const tbody = document.getElementById('suppliers-table-body');
-        if (!tbody) {
-            console.error('❌ Tbody de fornecedores não encontrado');
-            return;
-        }
+
+        if (!tbody) return;
 
         const searchText = normalizeSearchValue(search);
-        const searchDigits = onlyDigits(search);
+        const searchDigits = cleanDigits(search);
 
         const filtered = (!searchText && !searchDigits)
             ? suppliers
@@ -2610,7 +2633,7 @@ async function loadSuppliers(search = '') {
                     supplier.document,
                     supplier.cpf_cnpj,
                     supplier.cep
-                ].map(onlyDigits);
+                ].map(cleanDigits);
 
                 const matchesText = searchText && textFields.some((value) => value.includes(searchText));
                 const matchesDigits = searchDigits && digitFields.some((value) => value.includes(searchDigits));
@@ -2626,9 +2649,12 @@ async function loadSuppliers(search = '') {
 
         tbody.innerHTML = filtered.map((supplier) => `
             <tr>
-                <td>${escapeHtml(supplier.name || '-')}</td>
+                <td>
+                    <div class="cell-primary">${escapeHtml(supplier.name || '-')}</div>
+                    ${supplier.document ? `<div class="cell-secondary">${escapeHtml(formatDocumentDisplay(supplier.document))}</div>` : ''}
+                </td>
                 <td>${escapeHtml(supplier.contact || '-')}</td>
-                <td>${escapeHtml(supplier.phone || '-')}</td>
+                <td>${escapeHtml(formatPhoneDisplay(supplier.phone) || '-')}</td>
                 <td>${escapeHtml(supplier.email || '-')}</td>
                 <td>${escapeHtml(supplier.category || '-')}</td>
                 <td>${escapeHtml(supplier.city || '-')}</td>
@@ -2641,188 +2667,147 @@ async function loadSuppliers(search = '') {
         `).join('');
 
         applyResponsiveTableLabels();
+
     } catch (error) {
-        console.error('❌ Erro ao carregar fornecedores:', error);
-        showNotification('Erro ao carregar fornecedores', 'error');
+        console.error('Erro ao carregar fornecedores:', error);
+        showNotification(error.message || 'Erro ao carregar fornecedores', 'error');
     }
 }
 
 async function saveSupplier(e) {
     e.preventDefault();
-    console.log('💾 Iniciando salvamento de fornecedor...');
-    
-    try {
-        const name = document.getElementById('supplier-name')?.value?.trim() || '';
-        const contact = document.getElementById('supplier-contact')?.value?.trim() || '';
-        
-        // Pega o telefone e mantém APENAS os dígitos para salvar
-        let phone = document.getElementById('supplier-phone')?.value?.trim() || '';
-        // Salva apenas os números (sem máscara)
-        const phoneDigits = phone.replace(/\D/g, '');
-        
-        const email = document.getElementById('supplier-email')?.value?.trim() || '';
-        let documentValue = document.getElementById('supplier-document')?.value || '';
-        const category = document.getElementById('supplier-category')?.value || '';
-        const address = document.getElementById('supplier-address')?.value?.trim() || '';
-        const city = document.getElementById('supplier-city')?.value?.trim() || '';
-        const state = document.getElementById('supplier-state')?.value?.trim()?.toUpperCase() || '';
-        const notes = document.getElementById('supplier-notes')?.value?.trim() || '';
-        const id = document.getElementById('supplier-id')?.value || null;
-        
-        if (!name) { 
-            showNotification('❌ Nome da empresa é obrigatório', 'error'); 
-            return; 
-        }
-        
-        if (phoneDigits.length < 10 || phoneDigits.length > 11) {
-            showNotification('Informe um telefone com DDD para o fornecedor', 'error');
-            return;
-        }
-        
-        const cleanDocument = documentValue.replace(/\D/g, '');
 
-        if (cleanDocument && cleanDocument.length !== 14) {
-            showNotification('CNPJ deve ter 14 digitos', 'error');
-            return;
-        }
-        
-        const data = {
-            id: id,
-            name: name,
-            contact: contact,
-            phone: phoneDigits,
-            email: email,
-            document: cleanDocument,
-            category: category,
-            address: address,
-            city: city,
-            state: state,
-            notes: notes
-        };
-        
-        console.log('📄 Dados do fornecedor:', data);
-        
+    const data = {
+        id: getValue('supplier-id') || null,
+        name: getValue('supplier-name'),
+        contact: getValue('supplier-contact'),
+        phone: cleanDigits(getValue('supplier-phone')),
+        email: getValue('supplier-email').toLowerCase(),
+        document: cleanDigits(getValue('supplier-document')),
+        category: getValue('supplier-category'),
+        address: getValue('supplier-address'),
+        city: getValue('supplier-city'),
+        state: getValue('supplier-state').toUpperCase(),
+        notes: getValue('supplier-notes')
+    };
+
+    if (!data.name) {
+        showNotification('Nome da empresa é obrigatório.', 'error');
+        focusFirstInvalidField('supplier-name');
+        return;
+    }
+
+    if (data.phone && (data.phone.length < 10 || data.phone.length > 11)) {
+        showNotification('Informe um telefone com DDD para o fornecedor.', 'error');
+        focusFirstInvalidField('supplier-phone');
+        return;
+    }
+
+    if (data.email && !isValidEmail(data.email)) {
+        showNotification('Informe um e-mail válido.', 'error');
+        focusFirstInvalidField('supplier-email');
+        return;
+    }
+
+    if (data.document && ![11, 14].includes(data.document.length)) {
+        showNotification('Documento deve ter 11 dígitos para CPF ou 14 para CNPJ.', 'error');
+        focusFirstInvalidField('supplier-document');
+        return;
+    }
+
+    setFormSubmitting('supplier-form', true);
+
+    try {
         const result = await window.electronAPI.saveSupplier(data);
-        
-        if (result && result.success) {
-            showNotification('✅ Fornecedor salvo com sucesso!', 'success');
+
+        if (result?.success) {
+            showNotification('Fornecedor salvo com sucesso!', 'success');
             hideSupplierForm();
-            dataCache.delete('suppliers');
-            await loadSuppliers();
-            await loadDashboard();
             document.getElementById('supplier-form')?.reset();
-            document.getElementById('supplier-id').value = '';
-            console.log('🎉 Fornecedor salvo com sucesso!');
+            setValue('supplier-id', '');
+
+            dataCache.delete('suppliers');
+            await loadSuppliers(getValue('supplier-search'));
+            await loadDashboard();
         } else {
-            const errorMsg = result?.error || 'Erro desconhecido ao salvar';
-            console.error('❌ Erro ao salvar fornecedor:', errorMsg);
-            showNotification('❌ Erro ao salvar fornecedor: ' + errorMsg, 'error');
+            showNotification(result?.error || 'Erro ao salvar fornecedor', 'error');
         }
+
     } catch (error) {
-        console.error('❌ Exceção ao salvar fornecedor:', error);
-        showNotification('❌ Erro ao salvar fornecedor: ' + error.message, 'error');
+        console.error('Erro ao salvar fornecedor:', error);
+        showNotification(error.message || 'Erro ao salvar fornecedor', 'error');
+    } finally {
+        setFormSubmitting('supplier-form', false);
     }
 }
 
 function showSupplierForm(id = null) {
-    console.log('📝 Abrindo formulário de fornecedor, ID:', id);
-    
-    const fc = document.getElementById('supplier-form-container');
-    if (!fc) {
-        console.error('❌ Container do formulário não encontrado');
+    const container = document.getElementById('supplier-form-container');
+
+    if (!container) return;
+
+    container.classList.remove('hidden');
+
+    if (!id) {
+        document.getElementById('supplier-form')?.reset();
+        setValue('supplier-id', '');
+        setTimeout(() => document.getElementById('supplier-name')?.focus(), 50);
         return;
     }
-    
-    fc.classList.remove('hidden');
-    
-    if (id) {
-        window.electronAPI.getSuppliers().then(suppliers => {
-            const s = suppliers.find(x => x.id === id);
-            if (s) {
-                console.log('✏️ Editando fornecedor:', s.name);
-                
-                document.getElementById('supplier-id').value = s.id || '';
-                document.getElementById('supplier-name').value = s.name || '';
-                document.getElementById('supplier-contact').value = s.contact || '';
-                
-                // CORREÇÃO: Telefone - aplicar máscara ao carregar
-                const phoneInput = document.getElementById('supplier-phone');
-                if (phoneInput) {
-                    if (s.phone) {
-                        // Pega apenas os dígitos
-                        const digitos = s.phone.replace(/\D/g, '');
-                        console.log('📞 Carregando telefone do fornecedor:', s.phone, '-> dígitos:', digitos);
-                        
-                        // Define o valor com dígitos puros
-                        phoneInput.value = digitos;
-                        
-                        // Dispara o evento input para aplicar a máscara
-                        const event = new Event('input', { 
-                            bubbles: true, 
-                            cancelable: true 
-                        });
-                        phoneInput.dispatchEvent(event);
-                        
-                        console.log('📞 Telefone após máscara:', phoneInput.value);
-                    } else {
-                        phoneInput.value = '';
-                    }
-                }
-                
-                document.getElementById('supplier-email').value = s.email || '';
-                
-                // Formatar CNPJ para exibição
-                let documentValue = s.document || '';
-                if (documentValue && documentValue.length === 14) {
-                    documentValue = documentValue.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
-                }
-                document.getElementById('supplier-document').value = documentValue;
-                
-                document.getElementById('supplier-category').value = s.category || '';
-                document.getElementById('supplier-address').value = s.address || '';
-                document.getElementById('supplier-city').value = s.city || '';
-                document.getElementById('supplier-state').value = s.state || '';
-                document.getElementById('supplier-notes').value = s.notes || '';
+
+    window.electronAPI.getSuppliers()
+        .then(suppliers => {
+            const supplier = suppliers.find(item => item.id === id);
+
+            if (!supplier) {
+                showNotification('Fornecedor não encontrado.', 'error');
+                return;
             }
-        }).catch(error => {
-            console.error('❌ Erro ao buscar fornecedor:', error);
-            showNotification('Erro ao carregar dados do fornecedor', 'error');
+
+            setValue('supplier-id', supplier.id);
+            setValue('supplier-name', supplier.name);
+            setValue('supplier-contact', supplier.contact);
+            setValue('supplier-phone', formatPhoneDisplay(supplier.phone));
+            setValue('supplier-email', supplier.email);
+            setValue('supplier-document', formatDocumentDisplay(supplier.document || supplier.cpf_cnpj));
+            setValue('supplier-category', supplier.category);
+            setValue('supplier-address', supplier.address);
+            setValue('supplier-city', supplier.city);
+            setValue('supplier-state', supplier.state);
+            setValue('supplier-notes', supplier.notes);
+
+            setTimeout(() => document.getElementById('supplier-name')?.focus(), 50);
+        })
+        .catch(error => {
+            console.error('Erro ao carregar fornecedor:', error);
+            showNotification('Erro ao carregar fornecedor.', 'error');
         });
-    } else {
-        console.log('➕ Novo fornecedor');
-        document.getElementById('supplier-form')?.reset();
-        document.getElementById('supplier-id').value = '';
-    }
 }
 
-function hideSupplierForm() { 
-    console.log('🙈 Escondendo formulário de fornecedor');
-    document.getElementById('supplier-form-container')?.classList.add('hidden'); 
+function hideSupplierForm() {
+    document.getElementById('supplier-form-container')?.classList.add('hidden');
 }
 
-function editSupplier(id) { 
-    console.log('✏️ Editando fornecedor:', id);
-    showSupplierForm(id); 
+function editSupplier(id) {
+    showSupplierForm(id);
 }
 
 async function deleteSupplier(id) {
-    console.log('🗑️ Tentando excluir fornecedor:', id);
-    
     confirmAction('Tem certeza que deseja excluir este fornecedor?', async () => {
         try {
             const result = await window.electronAPI.deleteSupplier(id);
-            if (result && result.success) { 
-                showNotification('✅ Fornecedor excluído com sucesso!', 'success'); 
+
+            if (result?.success) {
+                showNotification('Fornecedor excluído com sucesso!', 'success');
                 dataCache.delete('suppliers');
-                await loadSuppliers(); 
-                await loadDashboard(); 
-                console.log('🎉 Fornecedor excluído!');
-            } else { 
-                const errorMsg = result?.error || 'Erro desconhecido';
-                showNotification('❌ Erro ao excluir fornecedor: ' + errorMsg, 'error'); 
+                await loadSuppliers(getValue('supplier-search'));
+                await loadDashboard();
+            } else {
+                showNotification(result?.error || 'Erro ao excluir fornecedor', 'error');
             }
-        } catch (error) { 
-            console.error('❌ Erro ao excluir fornecedor:', error);
+
+        } catch (error) {
+            console.error('Erro ao excluir fornecedor:', error);
             showNotification(error.message || 'Erro ao excluir fornecedor', 'error');
         }
     });
@@ -2831,37 +2816,38 @@ async function deleteSupplier(id) {
 async function viewSupplier(id) {
     try {
         const suppliers = await window.electronAPI.getSuppliers();
-        const s = suppliers.find(x => x.id === id);
-        if (!s) { 
-            showNotification('Fornecedor não encontrado', 'error'); 
-            return; 
+        const supplier = suppliers.find(item => item.id === id);
+
+        if (!supplier) {
+            showNotification('Fornecedor não encontrado', 'error');
+            return;
         }
-        
-        const documentNumbers = String(s.document || '').replace(/\D/g, '');
-        let documentDisplay = s.document || '-';
-        if (documentNumbers.length === 14) {
-            documentDisplay = documentNumbers.replace(/(\d{2})(\d{3})(\d{3})(\d{4})(\d{2})/, '$1.$2.$3/$4-$5');
-        }
-        
-        const body = `<div style="line-height:2;">
-            <strong>Empresa:</strong> ${escapeHtml(s.name || '-')}<br>
-            <strong>Contato:</strong> ${escapeHtml(s.contact || '-')}<br>
-            <strong>Telefone:</strong> ${escapeHtml(s.phone || '-')}<br>
-            <strong>Email:</strong> ${escapeHtml(s.email || '-')}<br>
-            <strong>CNPJ:</strong> ${escapeHtml(documentDisplay)}<br>
-            <strong>Categoria:</strong> ${escapeHtml(s.category || '-')}<br>
-            <strong>Endereço:</strong> ${escapeHtml(s.address || '-')}<br>
-            <strong>Cidade/UF:</strong> ${escapeHtml(s.city || '-')}/${escapeHtml(s.state || '-')}<br>
-            <strong>Observações:</strong> ${escapeHtml(s.notes || '-')}
-        </div>`;
-        
+
+        const body = `
+            <div style="line-height:2;">
+                <strong>Empresa:</strong> ${escapeHtml(supplier.name || '-')}<br>
+                <strong>Contato:</strong> ${escapeHtml(supplier.contact || '-')}<br>
+                <strong>Telefone:</strong> ${escapeHtml(formatPhoneDisplay(supplier.phone) || '-')}<br>
+                <strong>Email:</strong> ${escapeHtml(supplier.email || '-')}<br>
+                <strong>Documento:</strong> ${escapeHtml(formatDocumentDisplay(supplier.document || supplier.cpf_cnpj) || '-')}<br>
+                <strong>Categoria:</strong> ${escapeHtml(supplier.category || '-')}<br>
+                <strong>Endereço:</strong> ${escapeHtml(supplier.address || '-')}<br>
+                <strong>Cidade/UF:</strong> ${escapeHtml(supplier.city || '-')}/${escapeHtml(supplier.state || '-')}<br>
+                <strong>Observações:</strong> ${escapeHtml(supplier.notes || '-')}
+            </div>
+        `;
+
         showGenericModal('Detalhes do Fornecedor', body, [
+            { label: 'Editar', className: 'btn-primary', onClick: () => { closeModal(); editSupplier(supplier.id); } },
             { label: 'Fechar', className: 'btn-secondary', onClick: () => closeModal() }
         ]);
-    } catch (e) { 
-        console.error('Erro ao visualizar fornecedor:', e); 
+
+    } catch (error) {
+        console.error('Erro ao visualizar fornecedor:', error);
+        showNotification('Erro ao visualizar fornecedor', 'error');
     }
 }
+
 
 // ============ PEÇAS ==========
 async function loadParts(search = '') {
