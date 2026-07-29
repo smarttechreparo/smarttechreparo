@@ -216,11 +216,18 @@ window.electronAPI = {
     const body = {
         name: part.name || '',
         code: part.code || '',
+        category: part.category || '',
+        description: part.description || '',
+        brand: part.brand || '',
+        model: part.model || '',
+        location: part.location || '',
+        ncm: part.ncm || '',
+        cfop: part.cfop || '',
         quantity: Number(part.quantity) || 0,
         cost_price: Number(part.cost_price) || 0,
         sale_price: Number(part.sale_price) || 0,
-        supplier_id: part.supplier_id || null,
-        min_stock: Number(part.min_stock) || 0
+        supplier_id: part.supplier_id || part.supplierId || null,
+        min_stock: Number(part.min_stock ?? part.minQuantity ?? part.min_quantity ?? 0) || 0
     };
 
     const response = await fetch(url, {
@@ -2240,6 +2247,25 @@ function onlyDigits(value) {
     return String(value ?? '').replace(/\D/g, '');
 }
 
+function parseDecimalBR(value) {
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+
+    const normalized = String(value ?? '')
+        .trim()
+        .replace(/R\$/gi, '')
+        .replace(/\s/g, '')
+        .replace(/\./g, '')
+        .replace(',', '.')
+        .replace(/[^0-9.-]/g, '');
+
+    const number = Number(normalized);
+    return Number.isFinite(number) ? number : 0;
+}
+
+function formatMoney(value) {
+    return `R$ ${(Number(value) || 0).toFixed(2)}`;
+}
+
 
 function getValue(id) {
     return document.getElementById(id)?.value?.trim() || '';
@@ -2948,16 +2974,39 @@ async function savePart(e) {
         id,
         name: document.getElementById('part-name')?.value?.trim() || '',
         code: document.getElementById('part-code')?.value?.trim() || '',
+        category: document.getElementById('part-category')?.value?.trim() || '',
+        description: document.getElementById('part-description')?.value?.trim() || '',
+        ncm: document.getElementById('part-ncm')?.value?.trim() || '',
+        cfop: document.getElementById('part-cfop')?.value?.trim() || '',
         supplier_id: document.getElementById('part-supplier')?.value || null,
-        quantity: parseInt(document.getElementById('part-quantity')?.value) || 0,
-        min_stock: parseInt(document.getElementById('part-min-quantity')?.value) || 0,
-        cost_price: parseFloat(document.getElementById('part-cost')?.value) || 0,
-        sale_price: parseFloat(document.getElementById('part-price')?.value) || 0
+        quantity: parseInt(document.getElementById('part-quantity')?.value, 10) || 0,
+        min_stock: parseInt(document.getElementById('part-min-quantity')?.value, 10) || 0,
+        cost_price: parseDecimalBR(document.getElementById('part-cost')?.value),
+        sale_price: parseDecimalBR(document.getElementById('part-price')?.value)
     };
 
     if (!data.name) {
         showNotification('Nome da peça é obrigatório', 'error');
         return;
+    }
+
+    if (data.quantity < 0 || data.min_stock < 0) {
+        showNotification('Quantidade e estoque mínimo não podem ser negativos', 'error');
+        return;
+    }
+
+    if (data.cost_price < 0 || data.sale_price < 0) {
+        showNotification('Valores da peça não podem ser negativos', 'error');
+        return;
+    }
+
+    const form = document.getElementById('part-form');
+    const button = form?.querySelector('button[type="submit"]');
+    const oldButtonHtml = button?.innerHTML;
+
+    if (button) {
+        button.disabled = true;
+        button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando...';
     }
 
     try {
@@ -2990,6 +3039,11 @@ async function savePart(e) {
     } catch (error) {
         console.error('Erro ao salvar peça:', error);
         showNotification(error.message || 'Erro ao salvar peça', 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.innerHTML = oldButtonHtml || 'Salvar';
+        }
     }
 }
 
@@ -3112,90 +3166,188 @@ async function deletePart(id) {
 // ============ ESTOQUE ==========
 async function loadStock() {
     try {
-        const parts = await window.electronAPI.getParts();
-        const suppliers = await window.electronAPI.getSuppliers();
+        const parts = await getCachedData('parts', () => window.electronAPI.getParts());
+        const suppliers = await getCachedData('suppliers', () => window.electronAPI.getSuppliers());
         const tbody = document.getElementById('stock-table-body');
-        const low = parts.filter(p => p.quantity < (p.minQuantity || 5));
-        document.getElementById('low-stock-count').textContent = low.length;
+
+        const normalizedParts = parts.map((part) => {
+            const quantity = Number(part.quantity ?? part.stock ?? 0) || 0;
+            const minStock = Number(part.min_stock ?? part.minQuantity ?? part.min_quantity ?? 5) || 0;
+            const supplierId = part.supplier_id || part.supplierId || null;
+            const supplier = suppliers.find((item) => String(item.id) === String(supplierId));
+
+            return {
+                ...part,
+                quantity,
+                minStock,
+                supplierId,
+                supplierName: supplier?.name || '-'
+            };
+        });
+
+        const low = normalizedParts.filter((part) => part.minStock > 0 && part.quantity <= part.minStock);
+
+        const lowCounter = document.getElementById('low-stock-count');
+        if (lowCounter) lowCounter.textContent = low.length;
+
         const lowList = document.getElementById('low-stock-list');
         if (lowList) {
-            lowList.innerHTML = low.length ? 
-                low.map(p => `<div class="warning-item"><strong>${p.name}</strong> - Atual: ${p.quantity} | Mínimo: ${p.minQuantity || 5}</div>`).join('') : 
-                '<div class="no-data">Todos os itens estão com estoque adequado</div>';
+            lowList.innerHTML = low.length
+                ? low.map((part) => `
+                    <div class="warning-item">
+                        <strong>${escapeHtml(part.name || '-')}</strong> - Atual: ${part.quantity} | Mínimo: ${part.minStock}
+                    </div>
+                `).join('')
+                : '<div class="no-data">Todos os itens estão com estoque adequado</div>';
         }
-        
+
         const partSel = document.getElementById('movement-part');
         if (partSel) {
-            partSel.innerHTML = '<option value="">Selecione uma peça...</option>' + 
-                parts.map(p => `<option value="${p.id}">${p.name} (Estoque: ${p.quantity})</option>`).join('');
+            partSel.innerHTML = '<option value="">Selecione uma peça...</option>' +
+                normalizedParts
+                    .map((part) => `<option value="${part.id}">${escapeHtml(part.name || '-')} (Estoque: ${part.quantity})</option>`)
+                    .join('');
         }
-        
-        const clients = await window.electronAPI.getClients();
+
+        const clients = await getCachedData('clients', () => window.electronAPI.getClients());
         const clientSel = document.getElementById('movement-client');
         if (clientSel) {
-            clientSel.innerHTML = '<option value="">Selecione um cliente...</option>' + 
-                clients.map(c => `<option value="${c.id}">${c.name}</option>`).join('');
+            clientSel.innerHTML = '<option value="">Selecione um cliente...</option>' +
+                clients.map((client) => `<option value="${client.id}">${escapeHtml(client.name || '-')}</option>`).join('');
         }
-        
+
         const supplierSel = document.getElementById('movement-supplier');
         if (supplierSel) {
-            supplierSel.innerHTML = '<option value="">Selecione um fornecedor...</option>' + 
-                suppliers.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+            supplierSel.innerHTML = '<option value="">Selecione um fornecedor...</option>' +
+                suppliers.map((supplier) => `<option value="${supplier.id}">${escapeHtml(supplier.name || '-')}</option>`).join('');
         }
-        
+
         if (!tbody) return;
-        if (!parts.length) { 
-            tbody.innerHTML = '<tr><td colspan="6" class="no-data">Nenhuma peça em estoque</td></tr>'; 
-            return; 
+
+        if (!normalizedParts.length) {
+            tbody.innerHTML = '<tr><td colspan="6" class="no-data">Nenhuma peça em estoque</td></tr>';
+            applyResponsiveTableLabels();
+            return;
         }
-        tbody.innerHTML = parts.map(p => {
-            const status = p.quantity <= 0 ? 'Esgotado' : 
-                          (p.quantity < (p.minQuantity || 5) ? 'Baixo' : 'OK');
-            const badgeClass = p.quantity <= 0 ? 'badge-danger' : 
-                              (p.quantity < (p.minQuantity || 5) ? 'badge-warning' : 'badge-success');
-            return `<tr>
-                <td>${p.name}</td>
-                <td>${p.category || '-'}</td>
-                <td>${suppliers.find(s => s.id === p.supplierId)?.name || '-'}</td>
-                <td class="text-center">${p.quantity || 0}</td>
-                <td class="text-center">-</td>
-                <td class="text-center"><span class="badge ${badgeClass}">${status}</span></td>
-            </tr>`;
+
+        tbody.innerHTML = normalizedParts.map((part) => {
+            const status = part.quantity <= 0
+                ? 'Esgotado'
+                : (part.minStock > 0 && part.quantity <= part.minStock ? 'Baixo' : 'OK');
+
+            const badgeClass = part.quantity <= 0
+                ? 'badge-danger'
+                : (part.minStock > 0 && part.quantity <= part.minStock ? 'badge-warning' : 'badge-success');
+
+            return `
+                <tr>
+                    <td>${escapeHtml(part.name || '-')}</td>
+                    <td>${escapeHtml(part.category || '-')}</td>
+                    <td>${escapeHtml(part.supplierName)}</td>
+                    <td class="text-center">${part.quantity}</td>
+                    <td class="text-center">${part.minStock || '-'}</td>
+                    <td class="text-center"><span class="badge ${badgeClass}">${status}</span></td>
+                </tr>
+            `;
         }).join('');
-    } catch (error) { 
-        console.error(error); 
+
+        applyResponsiveTableLabels();
+    } catch (error) {
+        console.error('Erro ao carregar estoque:', error);
+        showNotification('Erro ao carregar estoque', 'error');
     }
 }
 
 async function saveStockMovement(e) {
     e.preventDefault();
-    const data = {
-        type: document.getElementById('movement-type').value,
-        partId: document.getElementById('movement-part').value,
-        quantity: parseInt(document.getElementById('movement-quantity').value) || 0,
-        clientId: document.getElementById('movement-client').value || null,
-        supplierId: document.getElementById('movement-supplier').value || null,
-        reason: document.getElementById('movement-notes').value
-    };
-    if (!data.partId || data.quantity <= 0) { 
-        showNotification('Selecione uma peça e informe uma quantidade válida', 'error'); 
-        return; 
+
+    const type = document.getElementById('movement-type')?.value || 'entrada';
+    const partId = document.getElementById('movement-part')?.value || '';
+    const quantity = parseInt(document.getElementById('movement-quantity')?.value, 10) || 0;
+    const reason = document.getElementById('movement-notes')?.value?.trim() || '';
+
+    if (!partId || quantity <= 0) {
+        showNotification('Selecione uma peça e informe uma quantidade válida', 'error');
+        return;
     }
+
+    const form = document.getElementById('stock-form');
+    const button = form?.querySelector('button[type="submit"]');
+    const oldButtonHtml = button?.innerHTML;
+
+    if (button) {
+        button.disabled = true;
+        button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Salvando...';
+    }
+
     try {
-        const res = await window.electronAPI.registerStockMovement(data);
-        if (res.success) {
-            showNotification('Movimentação registrada com sucesso!', 'success');
-            document.getElementById('stock-form').reset();
-            await loadStock();
-            await loadParts();
-            await loadDashboard();
-            await loadRecentActivity();
-        } else { 
-            showNotification(res.error || 'Erro ao registrar movimentação', 'error'); 
+        const parts = await window.electronAPI.getParts();
+        const part = parts.find((item) => String(item.id) === String(partId));
+
+        if (!part) {
+            throw new Error('Peça não encontrada.');
         }
-    } catch (error) { 
-        console.error(error); 
-        showNotification('Erro ao registrar movimentação', 'error'); 
+
+        const currentQuantity = Number(part.quantity ?? 0) || 0;
+        const normalizedType = normalizeSearchValue(type);
+
+        let newQuantity = currentQuantity;
+
+        if (normalizedType.includes('saida') || normalizedType.includes('retirada')) {
+            if (quantity > currentQuantity) {
+                throw new Error(`Estoque insuficiente. Disponível: ${currentQuantity}.`);
+            }
+            newQuantity = currentQuantity - quantity;
+        } else if (normalizedType.includes('ajuste')) {
+            newQuantity = quantity;
+        } else {
+            newQuantity = currentQuantity + quantity;
+        }
+
+        const result = await window.electronAPI.savePart({
+            ...part,
+            id: part.id,
+            quantity: newQuantity,
+            supplier_id: part.supplier_id || part.supplierId || null,
+            min_stock: Number(part.min_stock ?? part.minQuantity ?? part.min_quantity ?? 0) || 0,
+            cost_price: Number(part.cost_price ?? part.costPrice ?? 0) || 0,
+            sale_price: Number(part.sale_price ?? part.salePrice ?? part.price ?? 0) || 0
+        });
+
+        if (!result?.success) {
+            throw new Error(result?.error || 'Erro ao atualizar estoque.');
+        }
+
+        console.log('📦 Movimentação de estoque aplicada:', {
+            type,
+            partId,
+            quantity,
+            previousQuantity: currentQuantity,
+            newQuantity,
+            reason
+        });
+
+        showNotification('Movimentação registrada com sucesso!', 'success');
+
+        form?.reset();
+
+        dataCache.delete('parts');
+
+        await Promise.all([
+            loadStock(),
+            loadParts(),
+            loadDashboard(),
+            loadRecentActivity()
+        ]);
+
+    } catch (error) {
+        console.error('Erro ao registrar movimentação:', error);
+        showNotification(error.message || 'Erro ao registrar movimentação', 'error');
+    } finally {
+        if (button) {
+            button.disabled = false;
+            button.innerHTML = oldButtonHtml || 'Salvar';
+        }
     }
 }
 
