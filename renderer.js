@@ -3,13 +3,27 @@ const API_URL = 'https://smarttechreparo-backend-production.up.railway.app/api';
 
 // ============ AUTENTICAÇÃO WEB ============
 const nativeFetch = window.fetch.bind(window);
+let sessionExpiredHandled = false;
+
 window.fetch = async (resource, options = {}) => {
     const url = typeof resource === 'string' ? resource : resource?.url || '';
     const isApiRequest = url.startsWith(API_URL);
-    const response = await nativeFetch(resource, isApiRequest ? { ...options, credentials: 'include' } : options);
-    if (isApiRequest && response.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/me')) {
-        showLoginScreen('Sua sessão expirou. Entre novamente.');
+
+    const requestOptions = isApiRequest
+        ? { ...options, credentials: 'include' }
+        : options;
+
+    const response = await nativeFetch(resource, requestOptions);
+
+    if (
+        isApiRequest &&
+        response.status === 401 &&
+        !url.includes('/auth/login') &&
+        !url.includes('/auth/me')
+    ) {
+        handleSessionExpired();
     }
+
     return response;
 };
 
@@ -24,10 +38,28 @@ function showLoginScreen(message = '') {
 }
 
 function showSystem(user) {
+    sessionExpiredHandled = false;
     document.getElementById('login-screen')?.setAttribute('hidden', '');
     document.getElementById('system-app')?.removeAttribute('hidden');
     const name = document.getElementById('current-user-name');
     if (name) name.textContent = user?.name || user?.email || 'Usuário';
+}
+
+function handleSessionExpired(message = 'Sua sessão expirou. Entre novamente.') {
+    if (sessionExpiredHandled) return;
+
+    sessionExpiredHandled = true;
+    systemStarted = false;
+
+    try {
+        dataCache?.clear?.();
+    } catch {}
+
+    showLoginScreen(message);
+
+    if (typeof showNotification === 'function') {
+        showNotification(message, 'warning');
+    }
 }
 
 async function checkSession() {
@@ -79,7 +111,12 @@ async function requestJson(url, options = {}) {
     const json = await response.json().catch(() => ({}));
 
     if (!response.ok) {
-        throw new Error(json.error || 'Erro na comunicacao com a API.');
+        if (response.status === 401) {
+            handleSessionExpired();
+            throw new Error(json.error || 'Sua sessão expirou. Entre novamente.');
+        }
+
+        throw new Error(json.error || 'Erro na comunicação com a API.');
     }
 
     return json;
@@ -597,7 +634,7 @@ getHistory: async () => {
     // Utilitários e Senhas
     getPassword: async () => fetch(`${API_URL}/auth/password`).then(res => res.json()).then(r => r.password || 'admin123'),
     updatePassword: async (newPassword) => fetch(`${API_URL}/auth/password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ newPassword }) }).then(res => res.json()),
-    testConnection: async () => fetch(`${API_URL}/test-connection`).then(res => res.json()).onCatch(() => ({ success: false })),
+    testConnection: async () => fetch(`${API_URL}/test-connection`).then(res => res.json()).catch(() => ({ success: false })),
     
     // Impressões e Mocks Web (Evita quebras de hardware)
     printService: async (data) => { console.log('🖨️ Impressão de serviço solicitada na Web:', data); return { success: true }; },
