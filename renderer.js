@@ -7903,3 +7903,148 @@ console.log('💳 Cartão de crédito = PAGO | 📄 Boleto = PENDENTE');
 
     console.log('✅ Patch V16 financeiro carregado: compras→despesas, vendas→caixa, lucro e dashboard por estoque real.');
 })();
+
+// ============ PATCH V17 - EXCLUSÃO DE VENDA DEVOLVE ESTOQUE ============
+(function setupSaleDeleteRestoreStockV17() {
+    const api = window.electronAPI;
+    if (!api || !api.deleteSale || !api.getSales || !api.getParts || !api.savePart) {
+        console.warn('⚠️ Patch V17 não aplicado: API de vendas/peças incompleta.');
+        return;
+    }
+
+    const originalDeleteSale = api.deleteSale.bind(api);
+    const originalGetSales = api.getSales.bind(api);
+    const originalGetParts = api.getParts.bind(api);
+    const originalSavePart = api.savePart.bind(api);
+    const originalGetCashEntries = api.getCashEntries?.bind(api);
+    const originalDeleteCashEntry = api.deleteCashEntry?.bind(api);
+
+    function toNumber(value) {
+        if (value === null || value === undefined || value === '') return 0;
+        if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+        return Number(String(value).replace(/\./g, '').replace(',', '.')) || 0;
+    }
+
+    function parseItems(items) {
+        if (Array.isArray(items)) return items;
+        if (typeof items === 'string') {
+            try {
+                const parsed = JSON.parse(items);
+                return Array.isArray(parsed) ? parsed : [];
+            } catch {
+                return [];
+            }
+        }
+        return [];
+    }
+
+    function getSaleItemsForStockRestore(sale) {
+        return parseItems(sale?.items || sale?.sale_items || sale?.products)
+            .map(item => ({
+                partId: item.part_id || item.partId || item.product_id || item.productId || item.id,
+                quantity: toNumber(item.quantity ?? item.qty ?? item.amount ?? 1),
+                name: item.name || item.partName || item.part_name || item.description || ''
+            }))
+            .filter(item => {
+                const name = String(item.name || '').toLowerCase();
+                if (!item.partId || item.quantity <= 0) return false;
+                if (name.includes('mão de obra') || name.includes('mao de obra')) return false;
+                return true;
+            });
+    }
+
+    async function restoreStockFromSale(sale) {
+        const items = getSaleItemsForStockRestore(sale);
+        if (!items.length) return { restored: 0, items: [] };
+
+        const parts = await originalGetParts().catch(() => []);
+        const restoredItems = [];
+
+        for (const item of items) {
+            const part = parts.find(p => String(p.id) === String(item.partId));
+            if (!part) {
+                console.warn('⚠️ Peça da venda não encontrada para devolver ao estoque:', item);
+                continue;
+            }
+
+            const currentQty = toNumber(part.quantity ?? part.stock ?? 0);
+            const nextQty = currentQty + item.quantity;
+
+            await originalSavePart({
+                ...part,
+                quantity: nextQty,
+                stock: nextQty
+            });
+
+            restoredItems.push({
+                partId: item.partId,
+                name: part.name || item.name,
+                previousQuantity: currentQty,
+                restoredQuantity: item.quantity,
+                nextQuantity: nextQty
+            });
+        }
+
+        return { restored: restoredItems.length, items: restoredItems };
+    }
+
+    async function deleteCashEntryFromSale(saleId) {
+        if (!originalGetCashEntries || !originalDeleteCashEntry || !saleId) return;
+
+        const entries = await originalGetCashEntries().catch(() => []);
+        const relatedEntries = entries.filter(entry =>
+            String(entry.reference_id || entry.referenceId || '') === String(saleId) ||
+            String(entry.description || '').includes(String(saleId))
+        );
+
+        for (const entry of relatedEntries) {
+            if (entry.id) {
+                await originalDeleteCashEntry(entry.id).catch(error => {
+                    console.warn('⚠️ Não foi possível remover lançamento do caixa da venda excluída:', error.message);
+                });
+            }
+        }
+    }
+
+    api.deleteSale = async function deleteSaleV17(id) {
+        if (!id) throw new Error('ID da venda não informado.');
+
+        const sales = await originalGetSales().catch(() => []);
+        const sale = sales.find(s => String(s.id) === String(id));
+
+        const result = await originalDeleteSale(id);
+
+        if (result?.success === false) {
+            return result;
+        }
+
+        if (sale) {
+            await restoreStockFromSale(sale).catch(error => {
+                console.warn('⚠️ Venda excluída, mas não foi possível devolver estoque:', error.message);
+            });
+
+            await deleteCashEntryFromSale(id).catch(error => {
+                console.warn('⚠️ Venda excluída, mas não foi possível remover caixa:', error.message);
+            });
+        } else {
+            console.warn('⚠️ Venda excluída, mas dados antigos da venda não foram encontrados para devolver estoque.');
+        }
+
+        if (window.dataCache?.delete) {
+            ['sales', 'parts', 'stock', 'cash', 'stats'].forEach(key => window.dataCache.delete(key));
+        }
+        try {
+            if (typeof dataCache !== 'undefined') {
+                ['sales', 'parts', 'stock', 'cash', 'stats'].forEach(key => dataCache.delete(key));
+            }
+        } catch {}
+
+        return {
+            ...(result || {}),
+            success: true,
+            stock_restored: !!sale
+        };
+    };
+
+    console.log('✅ Patch V17 carregado: ao excluir venda, devolve peças ao estoque e remove lançamento do caixa quando possível.');
+})();
