@@ -5211,7 +5211,7 @@ async function loadFinancialData() {
         
         const totalExpenses = monthExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
         const totalSales = monthSales.reduce((sum, s) => sum + (s.total || 0), 0);
-        const profit = totalSales - costOfGoodsSold - totalExpenses;
+        const profit = totalSales - totalExpenses;
         const margin = totalSales > 0 ? (profit / totalSales) * 100 : 0;
         
         document.getElementById('monthly-expenses').textContent = `R$ ${totalExpenses.toFixed(2)}`;
@@ -5407,7 +5407,7 @@ async function filterFinancialData() {
         
         const totalExpenses = filteredExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
         const totalRevenue = filteredSales.reduce((sum, s) => sum + (s.total || 0), 0);
-        const result = totalRevenue - costOfGoodsSold - totalExpenses;
+        const result = totalRevenue - totalExpenses;
         
         document.getElementById('filtered-expenses').textContent = `R$ ${totalExpenses.toFixed(2)}`;
         document.getElementById('filtered-revenue').textContent = `R$ ${totalRevenue.toFixed(2)}`;
@@ -5453,7 +5453,7 @@ async function exportFinancialReport() {
         
         const totalExpenses = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
         const totalSales = sales.reduce((sum, s) => sum + (s.total || 0), 0);
-        const profit = totalSales - costOfGoodsSold - totalExpenses;
+        const profit = totalSales - totalExpenses;
         
         data.push(['RESUMO GERAL']);
         data.push(['Total em Vendas:', `R$ ${totalSales.toFixed(2)}`]);
@@ -8329,7 +8329,7 @@ console.log('💳 Cartão de crédito = PAGO | 📄 Boleto = PENDENTE');
             const totalExpenses = monthExpenses.reduce((sum, e) => sum + expenseAmount(e), 0);
             const totalSales = monthSales.reduce((sum, s) => sum + saleTotal(s), 0);
             const costOfGoodsSold = calculateCostOfGoodsSold(monthSales, parts);
-            const profit = totalSales - costOfGoodsSold - totalExpenses;
+            const profit = totalSales - totalExpenses;
             const margin = totalSales > 0 ? (profit / totalSales) * 100 : 0;
 
             const setText = (id, value) => {
