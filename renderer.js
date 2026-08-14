@@ -1,29 +1,80 @@
-// ============ CONFIGURAÇÃO WEB (VERCEL & RAILWAY) ==========
+// ============ CONFIGURAÇÃO WEB (VERCEL -> RAILWAY VIA PROXY) ==========
+// IMPORTANTE: o navegador chama /api no MESMO domínio do frontend.
+// O vercel.json encaminha internamente para o backend Railway.
 const API_URL = '/api';
 
 // ============ AUTENTICAÇÃO WEB ============
 const nativeFetch = window.fetch.bind(window);
-window.fetch = async (resource, options = {}) => {
-    const url = typeof resource === 'string' ? resource : resource?.url || '';
-    const isApiRequest = url.startsWith(API_URL);
-    const response = await nativeFetch(resource, isApiRequest ? { ...options, credentials: 'include' } : options);
-    if (isApiRequest && response.status === 401 && !url.includes('/auth/login') && !url.includes('/auth/me')) {
-        showLoginScreen('Sua sessão expirou. Entre novamente.');
+let userWasAuthenticated = false;
+let authRedirectInProgress = false;
+
+function getRequestUrl(resource) {
+    if (typeof resource === 'string') return resource;
+    if (resource instanceof URL) return resource.href;
+    return resource?.url || '';
+}
+
+function isSmartTechApiRequest(resource) {
+    const url = getRequestUrl(resource);
+    if (!url) return false;
+
+    if (url.startsWith('/api')) return true;
+
+    try {
+        const parsed = new URL(url, window.location.origin);
+        return parsed.origin === window.location.origin && parsed.pathname.startsWith('/api/');
+    } catch {
+        return false;
     }
+}
+
+function isAuthEndpoint(url = '') {
+    return url.includes('/auth/login') ||
+           url.includes('/auth/me') ||
+           url.includes('/auth/logout');
+}
+
+window.fetch = async (resource, options = {}) => {
+    const url = getRequestUrl(resource);
+    const isApiRequest = isSmartTechApiRequest(resource);
+
+    const finalOptions = isApiRequest
+        ? { ...options, credentials: 'include' }
+        : options;
+
+    const response = await nativeFetch(resource, finalOptions);
+
+    if (isApiRequest && response.status === 401 && !isAuthEndpoint(url)) {
+        try { dataCache?.clear?.(); } catch {}
+
+        if (userWasAuthenticated && !authRedirectInProgress) {
+            authRedirectInProgress = true;
+            userWasAuthenticated = false;
+            showLoginScreen('Sua sessão expirou. Entre novamente.');
+            setTimeout(() => { authRedirectInProgress = false; }, 1200);
+        } else if (!userWasAuthenticated && !authRedirectInProgress) {
+            // Usuário ainda não estava autenticado: mostra login sem mensagem de sessão expirada.
+            showLoginScreen('');
+        }
+    }
+
     return response;
 };
 
 let systemStarted = false;
 
 function showLoginScreen(message = '') {
+    userWasAuthenticated = false;
     document.getElementById('system-app')?.setAttribute('hidden', '');
     document.getElementById('login-screen')?.removeAttribute('hidden');
     const error = document.getElementById('login-error');
-    if (error) error.textContent = message;
+    if (error) error.textContent = message || '';
     setTimeout(() => document.getElementById('login-email')?.focus(), 50);
 }
 
 function showSystem(user) {
+    userWasAuthenticated = true;
+    authRedirectInProgress = false;
     document.getElementById('login-screen')?.setAttribute('hidden', '');
     document.getElementById('system-app')?.removeAttribute('hidden');
     const name = document.getElementById('current-user-name');
@@ -53,6 +104,7 @@ async function login(email, password) {
 }
 
 async function logout() {
+    userWasAuthenticated = false;
     try { await nativeFetch(`${API_URL}/auth/logout`, { method: 'POST', credentials: 'include' }); } catch {}
     window.location.reload();
 }
@@ -597,7 +649,7 @@ getHistory: async () => {
     // Utilitários e Senhas
     getPassword: async () => fetch(`${API_URL}/auth/password`).then(res => res.json()).then(r => r.password || 'admin123'),
     updatePassword: async (newPassword) => fetch(`${API_URL}/auth/password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ newPassword }) }).then(res => res.json()),
-    testConnection: async () => fetch(`${API_URL}/test-connection`).then(res => res.json()).onCatch(() => ({ success: false })),
+    testConnection: async () => fetch(`${API_URL}/test-connection`).then(res => res.json()).catch(() => ({ success: false })),
     
     // Impressões e Mocks Web (Evita quebras de hardware)
     printService: async (data) => { console.log('🖨️ Impressão de serviço solicitada na Web:', data); return { success: true }; },
@@ -5211,7 +5263,7 @@ async function loadFinancialData() {
         
         const totalExpenses = monthExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
         const totalSales = monthSales.reduce((sum, s) => sum + (s.total || 0), 0);
-        const profit = totalSales - totalExpenses;
+        const profit = totalSales - costOfGoodsSold - totalExpenses;
         const margin = totalSales > 0 ? (profit / totalSales) * 100 : 0;
         
         document.getElementById('monthly-expenses').textContent = `R$ ${totalExpenses.toFixed(2)}`;
@@ -5407,7 +5459,7 @@ async function filterFinancialData() {
         
         const totalExpenses = filteredExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
         const totalRevenue = filteredSales.reduce((sum, s) => sum + (s.total || 0), 0);
-        const result = totalRevenue - totalExpenses;
+        const result = totalRevenue - costOfGoodsSold - totalExpenses;
         
         document.getElementById('filtered-expenses').textContent = `R$ ${totalExpenses.toFixed(2)}`;
         document.getElementById('filtered-revenue').textContent = `R$ ${totalRevenue.toFixed(2)}`;
@@ -5453,7 +5505,7 @@ async function exportFinancialReport() {
         
         const totalExpenses = expenses.reduce((sum, e) => sum + (e.amount || 0), 0);
         const totalSales = sales.reduce((sum, s) => sum + (s.total || 0), 0);
-        const profit = totalSales - totalExpenses;
+        const profit = totalSales - costOfGoodsSold - totalExpenses;
         
         data.push(['RESUMO GERAL']);
         data.push(['Total em Vendas:', `R$ ${totalSales.toFixed(2)}`]);
@@ -7022,24 +7074,28 @@ console.log('💳 Cartão de crédito = PAGO | 📄 Boleto = PENDENTE');
 
     window.SmartTechUtils = ST;
 
-    // Reforca autenticacao web, cookies e tratamento de sessao sem spam de mensagens.
+    // Reforça autenticação Web usando /api no mesmo domínio do frontend.
+    // Não exibe "sessão expirada" para quem nunca chegou a autenticar.
     try {
         window.fetch = async (resource, options = {}) => {
-            const url = typeof resource === 'string' ? resource : resource?.url || '';
-            const isApiRequest = url.startsWith(API_URL);
+            const url = getRequestUrl(resource);
+            const isApiRequest = isSmartTechApiRequest(resource);
             const finalOptions = isApiRequest
                 ? { ...options, credentials: 'include' }
                 : options;
 
             const response = await nativeFetch(resource, finalOptions);
 
-            const isAuthRoute = url.includes('/auth/login') || url.includes('/auth/me') || url.includes('/auth/logout');
-            if (isApiRequest && response.status === 401 && !isAuthRoute) {
+            if (isApiRequest && response.status === 401 && !isAuthEndpoint(url)) {
                 ST.clearCache();
-                if (!sessionExpiredAlreadyShown) {
+
+                if (userWasAuthenticated && !sessionExpiredAlreadyShown) {
                     sessionExpiredAlreadyShown = true;
+                    userWasAuthenticated = false;
                     showLoginScreen?.('Sua sessão expirou. Entre novamente.');
-                    setTimeout(() => { sessionExpiredAlreadyShown = false; }, 3000);
+                    setTimeout(() => { sessionExpiredAlreadyShown = false; }, 1500);
+                } else if (!userWasAuthenticated) {
+                    showLoginScreen?.('');
                 }
             }
 
@@ -8329,7 +8385,7 @@ console.log('💳 Cartão de crédito = PAGO | 📄 Boleto = PENDENTE');
             const totalExpenses = monthExpenses.reduce((sum, e) => sum + expenseAmount(e), 0);
             const totalSales = monthSales.reduce((sum, s) => sum + saleTotal(s), 0);
             const costOfGoodsSold = calculateCostOfGoodsSold(monthSales, parts);
-            const profit = totalSales - totalExpenses;
+            const profit = totalSales - costOfGoodsSold - totalExpenses;
             const margin = totalSales > 0 ? (profit / totalSales) * 100 : 0;
 
             const setText = (id, value) => {
