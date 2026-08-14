@@ -1,5 +1,5 @@
 // ============ CONFIGURAÇÃO WEB (VERCEL & RAILWAY) ==========
-const API_URL = 'https://smarttechreparo-backend-production.up.railway.app/api';
+const API_URL = '/api';
 
 // ============ AUTENTICAÇÃO WEB ============
 const nativeFetch = window.fetch.bind(window);
